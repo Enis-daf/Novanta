@@ -47,6 +47,6 @@ Les fichiers sont copiés **à l'octet près** depuis la branche suspendue (empr
 | 5 | fec_empreinte_fonctions | `bd3afa53418ca4274c2d73f20d154e46` |
 | 5 | fec_rls_actives / fec_policies / fec_droits_clients / fec_fonctions_exposees | 2 / 0 / 0 / 0 |
 
-**Constat du 2026-12-02** : la requête 1 et la sécurité concordent en production avec ces valeurs (12 tables, 2 tables FEC, les cinq empreintes, RLS 12, 0 policy, 0 droit client). Reste à passer la requête 5.
+**Constat du 2026-12-02** : toutes les valeurs concordent en production — requête 1 (12 tables, 2 tables FEC, les cinq empreintes), sécurité (RLS 12, 0 policy, 0 droit client) et requête 5 (les quatre empreintes des objets FEC, RLS 2, 0 policy, 0 droit client, 0 fonction exposée). Le dépôt décrit désormais la base réelle pour ces quatre migrations.
 
 **Ne fusionner qu'après concordance.** Les empreintes reposent sur les définitions telles que Postgres les restitue ; une version de Postgres différente entre PGlite et Supabase peut faire varier une empreinte sans que l'objet diffère. En cas d'écart, la requête 3 désigne l'objet concerné : on l'examine, sans jamais rien réexécuter.
