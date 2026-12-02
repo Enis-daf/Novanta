@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 
 const { PGlite } = await import(pathToFileURL(process.env.PGLITE_PATH).href);
 const RACINE = path.resolve(import.meta.dirname, "../..");
-const RAPATRIEES = ["20261030_accounting_pnl.sql", "20261031_accounting_monthly_balances.sql", "20261101_accounting_sync_runs_adjustments.sql"];
+const RAPATRIEES = ["20261030_accounting_pnl.sql", "20261031_accounting_monthly_balances.sql", "20261101_accounting_sync_runs_adjustments.sql", "20261102_accounting_fec_imports.sql"];
 const db = new PGlite();
 const ok = (m) => console.log(`  ✔ ${m}`);
 const lire = (f) => readFileSync(path.join(RACINE, f), "utf8").replace(/create extension if not exists "?pgcrypto"?[^;]*;/gi, "");
@@ -39,7 +39,7 @@ for (const nom of migrations) {
     throw new Error(`${nom} : ${e.message}`);
   }
 }
-ok(`schema.sql et ${migrations.length} migrations de main appliquées dans l'ordre, dont les 3 rapatriées`);
+ok(`schema.sql et ${migrations.length} migrations de main appliquées dans l'ordre, dont les 4 rapatriées`);
 
 const verif = readFileSync(path.join(RACINE, "docs/migrations/verification-rapatriement-compta.sql"), "utf8");
 const requete = (repere) => {
@@ -48,20 +48,24 @@ const requete = (repere) => {
 };
 const empreintes = async () => (await db.query(requete("-- 1. Empreintes"))).rows[0];
 const attendu = await empreintes();
-assert.deepEqual([Number(attendu.tables_comptables), Number(attendu.tables_fec_presentes)], [12, 0]);
+assert.deepEqual([Number(attendu.tables_comptables), Number(attendu.tables_fec_presentes)], [12, 2]);
 const securite = (await db.query(requete("-- 2. Sécurité"))).rows[0];
 assert.deepEqual([securite.rls_actives, securite.policies, securite.droits_clients, securite.fonctions_exposees].map(Number), [12, 0, 0, 0]);
-ok("12 tables comptables, aucune table d'import FEC (20261102 non appliquée), RLS sans policy, aucun droit client");
+ok("12 tables comptables et les 2 tables d'import FEC, RLS sans policy, aucun droit client");
 
 // Les migrations ne doivent PAS être réexécutées en production ; on vérifie seulement ici qu'un rejeu accidentel
 // ne changerait aucun objet (fichiers idempotents).
+const fec = (await db.query(requete("-- 5. Objets propres"))).rows[0];
+assert.deepEqual([fec.fec_rls_actives, fec.fec_policies, fec.fec_droits_clients, fec.fec_fonctions_exposees].map(Number), [2, 0, 0, 0]);
 for (const r of RAPATRIEES) await db.exec(lire(`supabase/migrations/${r}`));
 assert.deepEqual(await empreintes(), attendu);
-ok("un rejeu accidentel des 3 fichiers ne changerait aucun objet (empreintes identiques)");
+ok("un rejeu accidentel des 4 fichiers ne changerait aucun objet (empreintes identiques)");
 
 const detail = (await db.query(requete("-- 3. Détail"))).rows;
 console.log("\nValeurs attendues en production (requête 1) :");
 for (const [k, v] of Object.entries(attendu)) console.log(`  ${k.padEnd(24)} ${v}`);
+console.log("\nObjets de 20261102 (requête 5) :");
+for (const [k, v] of Object.entries(fec)) console.log(`  ${k.padEnd(24)} ${v}`);
 console.log("\nDétail attendu (requête 3) :");
 for (const d of detail) console.log(`  ${d.nature.padEnd(12)} ${d.objet.padEnd(60)} ${d.empreinte}`);
 console.log("\nRapatriement conforme sous PGlite.");

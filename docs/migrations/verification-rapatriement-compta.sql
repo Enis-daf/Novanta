@@ -1,6 +1,7 @@
 -- Rapatriement sur main des migrations comptables déjà appliquées en production (arbitrage A3).
 -- LECTURE SEULE : ces requêtes ne modifient rien. NE PAS réexécuter les migrations
--- 20261030_accounting_pnl.sql, 20261031_accounting_monthly_balances.sql, 20261101_accounting_sync_runs_adjustments.sql.
+-- 20261030_accounting_pnl.sql, 20261031_accounting_monthly_balances.sql, 20261101_accounting_sync_runs_adjustments.sql,
+-- 20261102_accounting_fec_imports.sql.
 --
 -- Elles comparent l'état réel de la base aux objets que ces trois fichiers définissent (tables, colonnes, contraintes,
 -- index, fonctions, triggers, droits). Les valeurs attendues sont calculées par scripts/migrations/verifierRapatriementCompta.mjs
@@ -83,3 +84,20 @@ union all select 'accounting_monthly_balances', count(*) from accounting_monthly
 union all select 'accounting_entry_lines', count(*) from accounting_entry_lines
 union all select 'accounting_sync_runs', count(*) from accounting_sync_runs
 union all select 'accounting_management_adjustments', count(*) from accounting_management_adjustments;
+
+-- 5. Objets propres à 20261102 (imports FEC), en une seule ligne. Attendu : voir docs/migrations/rapatriement-compta.md.
+with fec(t) as (values ('accounting_fec_imports'), ('accounting_source_choices'))
+select
+  (select md5(string_agg(table_name || '.' || column_name || ':' || data_type || ':' || udt_name || ':' || is_nullable || ':' || coalesce(column_default, ''), ',' order by table_name, column_name))
+     from information_schema.columns where table_schema = 'public' and table_name in (select t from fec)) as fec_empreinte_colonnes,
+  (select md5(string_agg(conrelid::regclass::text || '.' || conname || ':' || pg_get_constraintdef(oid), ',' order by conrelid::regclass::text, conname))
+     from pg_constraint where connamespace = 'public'::regnamespace and conrelid::regclass::text in (select t from fec)) as fec_empreinte_contraintes,
+  (select md5(string_agg(indexname || ':' || indexdef, ',' order by indexname)) from pg_indexes where schemaname = 'public' and tablename in (select t from fec)) as fec_empreinte_index,
+  (select md5(string_agg(p.proname || '(' || pg_get_function_identity_arguments(p.oid) || '):' || pg_get_function_result(p.oid) || ':' || p.prosecdef::text || ':' || p.provolatile::text
+                         || ':' || coalesce(array_to_string(p.proconfig, ','), '') || ':' || md5(p.prosrc), ',' order by p.proname, pg_get_function_identity_arguments(p.oid)))
+     from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname in ('accounting_fec_import', 'accounting_fec_withdraw')) as fec_empreinte_fonctions,
+  (select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relname in (select t from fec) and c.relrowsecurity) as fec_rls_actives,
+  (select count(*) from pg_policies where schemaname = 'public' and tablename in (select t from fec)) as fec_policies,
+  (select count(*) from information_schema.role_table_grants where table_schema = 'public' and table_name in (select t from fec) and grantee in ('anon', 'authenticated')) as fec_droits_clients,
+  (select count(*) from pg_proc p cross join (select rolname from pg_roles where rolname in ('anon', 'authenticated')) r
+    where p.pronamespace = 'public'::regnamespace and p.proname in ('accounting_fec_import', 'accounting_fec_withdraw') and has_function_privilege(r.rolname, p.oid, 'execute')) as fec_fonctions_exposees;
