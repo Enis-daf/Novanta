@@ -15,14 +15,14 @@ Les fichiers sont copiés **à l'octet près** depuis la branche suspendue (empr
 
 ## Ce que cette PR ne fait pas
 
-- **Elle ne réexécute aucune migration** : les trois fichiers sont déjà appliqués. Le dépôt n'a ni configuration Supabase ni intégration qui les exécuterait à la fusion.
+- **Elle ne réexécute aucune migration** : les quatre fichiers sont déjà appliqués. Le dépôt n'a ni configuration Supabase ni intégration qui les exécuterait à la fusion.
 - **Elle n'active pas le chantier P&L comptable** : aucun code, aucune route, aucun drapeau. Aucun fichier de `main` n'utilise ces tables (le seul identifiant `accounting_status` est un champ des factures Pennylane). Pennylane reste non confirmé.
 - **`20261102_accounting_fec_imports.sql` est incluse** : supposée non appliquée, elle l'est en production. La première version de cette PR l'omettait ; les requêtes de conformité l'ont révélé (2 tables d'import FEC présentes, empreintes des colonnes et contraintes égales à celles d'une base où elle est appliquée).
 
 ## Conformité avec la base réelle
 
 `docs/migrations/verification-rapatriement-compta.sql` contient des requêtes **en lecture seule** :
-- **requête 1** : empreintes des colonnes, contraintes, index, fonctions et triggers créés ou modifiés par les trois fichiers ;
+- **requête 1** : empreintes des colonnes, contraintes, index, fonctions et triggers créés ou modifiés par les quatre fichiers (requête 5 : objets propres à 20261102) ;
 - **requête 2** : sécurité ;
 - **requête 3** : détail objet par objet, utile seulement si une empreinte diffère ;
 - **requête 4** : nombre de lignes, pour information.
