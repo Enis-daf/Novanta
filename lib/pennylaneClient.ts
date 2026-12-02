@@ -1,3 +1,4 @@
+import type { CompteBancairePennylaneRaw } from "./soldeBancaire";
 import { PennylaneCredentialProvider } from "./pennylaneCredentialProvider";
 import { estModeStaging } from "./environnementGuard";
 
@@ -87,6 +88,7 @@ const ENDPOINT_TRANSACTIONS = "/api/external/v2/transactions";
 const ENDPOINT_CATEGORY_GROUPS = "/api/external/v2/category_groups";
 const ENDPOINT_CUSTOMER_INVOICES = "/api/external/v2/customer_invoices";
 const ENDPOINT_SUPPLIER_INVOICES = "/api/external/v2/supplier_invoices";
+const ENDPOINT_BANK_ACCOUNTS = "/api/external/v2/bank_accounts";
 const LIMITE_PAR_PAGE = 100; // maximum autorisé par l'API, minimise le nombre d'appels
 const MAX_PAGES = 50; // garde-fou : borne la pagination même en cas de réponse inattendue
 const MAX_TENTATIVES_RATE_LIMIT = 3;
@@ -469,6 +471,17 @@ export async function getInvoice(
   const bearer = await credentialProvider.getBearerToken();
   const endpoint = `${type === "customer" ? ENDPOINT_CUSTOMER_INVOICES : ENDPOINT_SUPPLIER_INVOICES}/${encodeURIComponent(invoiceId)}`;
   return (await appelerPennylane(bearer, endpoint, new URLSearchParams())) as PennylaneCustomerInvoiceListItem | PennylaneSupplierInvoiceListItem;
+}
+
+/**
+ * Comptes bancaires de la société (GET /api/external/v2/bank_accounts), toutes pages. Scope requis :
+ * bank_accounts:readonly — DISTINCT des scopes factures et transactions : un token déjà connecté
+ * peut ne pas l'avoir (-> PennylaneApiError "insufficient_scope", à traiter par l'appelant).
+ * Lecture seule. Sens des champs vérifié sur une réponse réelle : voir lib/soldeBancaire.ts.
+ */
+export async function listBankAccounts(credentialProvider: PennylaneCredentialProvider): Promise<CompteBancairePennylaneRaw[]> {
+  const bearer = await credentialProvider.getBearerToken();
+  return paginerParCurseur<CompteBancairePennylaneRaw>(bearer, ENDPOINT_BANK_ACCOUNTS, {});
 }
 
 /**

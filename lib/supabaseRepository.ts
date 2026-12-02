@@ -22,6 +22,7 @@ import {
   OriginePaiement,
   RentreeReguliere,
 } from "./types";
+import { ORIGINE_SOLDE_INCONNUE, origineDepuisLigne, type OrigineSolde } from "./soldeBancaire";
 import { CategorieFacture, CorrespondanceFutur, EtageDepense, estEtageDepense, lireCorrespondance } from "./futurPnl";
 import type { FacturePrevisionnelle } from "./facturesPrevisionnelles";
 
@@ -550,6 +551,30 @@ export async function chargerOuInitialiserDonnees(companyId: string): Promise<Do
 
 export async function sauvegarderSoldeInitial(companyId: string, soldeInitial: number): Promise<void> {
   await upsertOne("cash_settings", { company_id: companyId, solde_initial: soldeInitial });
+}
+
+// Colonnes du solde synchronisé (migration 20261126) absentes : le cockpit fonctionne comme avant.
+const colonneAbsente = (error: { code?: string } | null) => !!error && (error.code === "42703" || error.code === "PGRST204");
+
+/** Origine du solde affiché (saisie ou Pennylane). Migration 20261126 pas encore passée : inconnue. */
+export async function chargerOrigineSolde(companyId: string): Promise<OrigineSolde> {
+  const { data, error } = await client()
+    .from("cash_settings")
+    .select("balance_source, balance_fetched_at, balance_accounts")
+    .eq("company_id", companyId)
+    .maybeSingle();
+  if (colonneAbsente(error)) return ORIGINE_SOLDE_INCONNUE;
+  if (error) throw error;
+  return origineDepuisLigne(data as Row | null);
+}
+
+/** Solde saisi à la main : il n'est plus présenté comme venant de Pennylane. */
+export async function marquerSoldeManuel(companyId: string): Promise<void> {
+  const { error } = await client()
+    .from("cash_settings")
+    .update({ balance_source: "manual", balance_fetched_at: null, balance_accounts: null })
+    .eq("company_id", companyId);
+  if (error && !colonneAbsente(error)) throw error;
 }
 
 export async function sauvegarderDateReleve(companyId: string, dateReleve: string): Promise<void> {

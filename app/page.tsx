@@ -5,6 +5,8 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import type { Session } from "@supabase/supabase-js";
 import Dashboard from "@/components/Dashboard";
+import SoldeBancairePennylane, { ETAT_SYNCHRO_SOLDE_INITIAL, type EtatSynchroSolde } from "@/components/SoldeBancairePennylane";
+import { ORIGINE_SOLDE_INCONNUE, type DecisionCompte, type OrigineSolde, type ReponseSoldeBancaire } from "@/lib/soldeBancaire";
 import SyntheseMensuelle from "@/components/SyntheseMensuelle";
 import FacturesClientsTable from "@/components/FacturesClientsTable";
 import FacturesPrevisionnellesTable from "@/components/FacturesPrevisionnellesTable";
@@ -138,6 +140,8 @@ import {
   importerFacturesFournisseurs,
   marquerFacturesClientsPayees,
   marquerFacturesFournisseursPayees,
+  chargerOrigineSolde,
+  marquerSoldeManuel,
   sauvegarderDateReleve,
   sauvegarderFactureClient,
   sauvegarderFactureFournisseur,
@@ -221,6 +225,13 @@ export default function Home() {
     minuteursDebounce.current.set(cle, minuteur);
   };
 
+  // Enregistrement différé abandonné : une valeur plus récente (synchronisée) le remplace.
+  const annulerPersistDebounce = (cle: string) => {
+    const minuteur = minuteursDebounce.current.get(cle);
+    if (minuteur) clearTimeout(minuteur);
+    minuteursDebounce.current.delete(cle);
+  };
+
   const [session, setSession] = useState<Session | null>(null);
   const [sessionChargee, setSessionChargee] = useState(!supabaseConfigured);
   const [companyId, setCompanyId] = useState<string | null>(null);
@@ -261,6 +272,9 @@ export default function Home() {
 
   const [soldeInitial, setSoldeInitial] = useState(SOLDE_BANCAIRE_INITIAL);
   const [dateReleve, setDateReleve] = useState(() => todayISO());
+  // Origine du solde initial (saisi ou Pennylane) et synchronisation depuis Pennylane.
+  const [origineSolde, setOrigineSolde] = useState<OrigineSolde>(ORIGINE_SOLDE_INCONNUE);
+  const [synchroSolde, setSynchroSolde] = useState<EtatSynchroSolde>(ETAT_SYNCHRO_SOLDE_INITIAL);
   const [horizonJours, setHorizonJours] = useState<HorizonJours>(90);
   const [facturesClients, setFacturesClients] = useState<FactureClient[]>(mockFacturesClients);
   const [facturesFournisseurs, setFacturesFournisseurs] =
@@ -481,6 +495,12 @@ export default function Home() {
       setCompanyId(company.id);
       setSoldeInitial(donnees.soldeInitial);
       setDateReleve(donnees.dateReleve);
+      // Sans incidence sur le chargement : une origine illisible laisse le solde tel quel.
+      chargerOrigineSolde(company.id)
+        .then((origine) => {
+          if (!annule) setOrigineSolde(origine);
+        })
+        .catch((erreur) => console.error("Origine du solde illisible :", erreur));
       setHorizonJours(donnees.horizonJours);
       setFacturesClients(donnees.facturesClients);
       setFacturesFournisseurs(donnees.facturesFournisseurs);
@@ -837,7 +857,55 @@ export default function Home() {
 
   const handleChangeSoldeInitial = (valeur: number) => {
     setSoldeInitial(valeur);
-    if (companyId) persistDebounce("soldeInitial", () => sauvegarderSoldeInitial(companyId, valeur));
+    // Saisi à la main : il n'est plus présenté comme le solde récupéré chez Pennylane.
+    setOrigineSolde({ source: "manual", recupereLe: null, detail: null });
+    if (companyId) {
+      persistDebounce("soldeInitial", () => sauvegarderSoldeInitial(companyId, valeur));
+      persistDebounce("origineSolde", () => marquerSoldeManuel(companyId));
+    }
+  };
+
+  /**
+   * Solde bancaire initial depuis Pennylane (route /api/pennylane/bank-balance) : le serveur lit
+   * les comptes, applique les choix et n'écrit le couple solde / date du relevé qu'en cas de
+   * succès complet. Ici, l'écran suit : nouveau solde et date, ou comptes à choisir, ou message —
+   * le solde affiché ne change jamais sur un échec.
+   */
+  const synchroniserSolde = async (decisions?: DecisionCompte[]): Promise<void> => {
+    if (!session?.access_token) return;
+    setSynchroSolde((prev) => ({ ...prev, enCours: true, message: null }));
+    try {
+      const res = await fetch("/api/pennylane/bank-balance", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(decisions ? { decisions } : {}),
+      });
+      const brut = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!brut || typeof brut.statut !== "string") {
+        // Erreur hors synchronisation (configuration, session, offre) : le solde enregistré reste.
+        const cause = typeof brut?.error === "string" ? ` (${brut.error.replace(/\.$/, "").toLowerCase()})` : "";
+        const message = `Solde non mis à jour${cause}. Le solde enregistré est conservé.`;
+        setSynchroSolde({ enCours: false, message, comptesAChoisir: null });
+        return;
+      }
+      const corps = brut as unknown as ReponseSoldeBancaire;
+      if (corps.statut === "mis_a_jour") {
+        // Une saisie manuelle en attente ne doit pas écraser le solde synchronisé.
+        annulerPersistDebounce("soldeInitial");
+        annulerPersistDebounce("origineSolde");
+        annulerPersistDebounce("dateReleve");
+        setSoldeInitial(corps.solde);
+        setDateReleve(corps.dateReleve);
+        setOrigineSolde({ source: "pennylane", recupereLe: corps.recupereLe, detail: corps.detail });
+        setSynchroSolde(ETAT_SYNCHRO_SOLDE_INITIAL);
+      } else if (corps.statut === "a_decider") {
+        setSynchroSolde({ enCours: false, message: null, comptesAChoisir: corps.comptes });
+      } else {
+        setSynchroSolde({ enCours: false, message: corps.message, comptesAChoisir: null });
+      }
+    } catch {
+      setSynchroSolde({ enCours: false, message: "Pennylane est temporairement indisponible : le solde enregistré est conservé.", comptesAChoisir: null });
+    }
   };
 
   const handleChangeHorizonJours = (valeur: HorizonJours) => {
@@ -1329,6 +1397,17 @@ export default function Home() {
       // Synchronisation des factures clients réussie : les suggestions de rapprochement avec les
       // factures prévisionnelles se calculent d'elles-mêmes (voir suggestionsPrevisionnelles).
       if (data.clientCandidates && !erreurPersistanceClients) setSyncsClientsPennylaneReussies((n) => n + 1);
+
+      // Solde bancaire : seulement après des factures synchronisées et leurs statuts Payée
+      // enregistrés — jamais un nouveau solde par-dessus un échec des factures.
+      const facturesSynchronisees = !data.erreurClients && !data.erreurFournisseurs && !erreurPersistanceClients && !erreurPersistanceFournisseurs;
+      if (facturesSynchronisees) await synchroniserSolde();
+      else
+        setSynchroSolde({
+          enCours: false,
+          message: "Solde non synchronisé : la synchronisation des factures n'a pas abouti. Le solde enregistré est conservé.",
+          comptesAChoisir: null,
+        });
 
       // Factures payées par cette synchronisation, et factures déjà payées encore visibles : leur
       // règlement réel, une fois les marquages enregistrés. En arrière-plan : la synchronisation est
@@ -1894,6 +1973,15 @@ export default function Home() {
             onChangeHorizonJours={handleChangeHorizonJours}
             resultat={resultat}
             onPointClickCourbe={handleClicCourbe}
+            sourceSolde={
+              <SoldeBancairePennylane
+                origine={origineSolde}
+                etat={synchroSolde}
+                onSynchroniser={pennylaneConnecte === true && supabaseConfigured ? (decisions) => void synchroniserSolde(decisions) : undefined}
+                onFermerChoix={() => setSynchroSolde((prev) => ({ ...prev, comptesAChoisir: null }))}
+                onModifierComptes={(comptes) => setSynchroSolde({ enCours: false, message: null, comptesAChoisir: comptes })}
+              />
+            }
           />
           <SyntheseMensuelle synthese={syntheseMensuelle} />
           <Cartouche

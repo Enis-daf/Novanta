@@ -4,6 +4,7 @@ import {
   baseUrlPennylane,
   modePennylane,
   getMe,
+  listBankAccounts,
   listCustomerInvoices,
   listSupplierInvoices,
   listTransactions,
@@ -215,6 +216,46 @@ describe("listSupplierInvoices — GET /api/external/v2/supplier_invoices", () =
       assert.equal(err.reason, "invalid_token");
       return true;
     });
+  });
+});
+
+describe("listBankAccounts — GET /api/external/v2/bank_accounts", () => {
+  const compte = (i: number) => ({ id: i, name: `Compte ${i}`, currency: "EUR", balance: "10.00", updated_at: "2026-11-26T15:20:59Z" });
+
+  test("une page : endpoint, limite 100, jeton dans l'en-tête uniquement", async () => {
+    installerFetchMock([jsonResponse(200, { items: [compte(1), compte(2)], has_more: false, next_cursor: null })]);
+    const comptes = await listBankAccounts(provider());
+    assert.equal(comptes.length, 2);
+    assert.equal(appelsCaptures.length, 1);
+    assert.match(appelsCaptures[0].url, /\/api\/external\/v2\/bank_accounts\?limit=100$/);
+    assert.ok(!appelsCaptures[0].url.includes(TOKEN_FACTICE));
+    assert.equal(appelsCaptures[0].headers.Authorization, `Bearer ${TOKEN_FACTICE}`);
+  });
+
+  test("pagination par curseur : toutes les pages, jusqu'à has_more=false", async () => {
+    installerFetchMock([
+      jsonResponse(200, { items: Array.from({ length: 100 }, (_, i) => compte(i)), has_more: true, next_cursor: "c-1" }),
+      jsonResponse(200, { items: [compte(500)], has_more: false, next_cursor: null }),
+    ]);
+    const comptes = await listBankAccounts(provider());
+    assert.equal(comptes.length, 101);
+    assert.equal(appelsCaptures.length, 2);
+    assert.match(appelsCaptures[1].url, /cursor=c-1/);
+  });
+
+  test("scope bank_accounts:readonly absent -> insufficient_scope, endpoint nommé", async () => {
+    installerFetchMock([jsonResponse(403, { status: 403, error: 'Access to this resource requires scope "bank_accounts:all bank_accounts:readonly".' })]);
+    await assert.rejects(() => listBankAccounts(provider()), (err: unknown) => {
+      assert.ok(err instanceof PennylaneApiError);
+      assert.equal(err.reason, "insufficient_scope");
+      assert.equal(err.endpoint, "/api/external/v2/bank_accounts");
+      return true;
+    });
+  });
+
+  test("jeton invalide -> invalid_token", async () => {
+    installerFetchMock([jsonResponse(401, { status: 401, error: "The access token is invalid" })]);
+    await assert.rejects(() => listBankAccounts(provider()), (err: unknown) => err instanceof PennylaneApiError && err.reason === "invalid_token");
   });
 });
 

@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { ResultatProjectionCash } from "@/lib/cash-engine";
 import { formatDate, formatMontant } from "@/lib/format";
 import { HorizonJours } from "@/lib/types";
@@ -15,6 +16,8 @@ interface DashboardProps {
   onChangeHorizonJours: (valeur: HorizonJours) => void;
   resultat: ResultatProjectionCash;
   onPointClickCourbe?: (date: string) => void;
+  // Origine du solde initial et synchronisation Pennylane, sous les paramètres (voir SoldeBancairePennylane).
+  sourceSolde?: ReactNode;
 }
 
 export default function Dashboard({
@@ -26,6 +29,7 @@ export default function Dashboard({
   onChangeHorizonJours,
   resultat,
   onPointClickCourbe,
+  sourceSolde,
 }: DashboardProps) {
   const { serie, soldeJ90, pointBas, dateDuPointBas, datePassageSousZero } = resultat;
   const enRupture = datePassageSousZero !== null;
@@ -63,6 +67,7 @@ export default function Dashboard({
           </select>
         </div>
       </div>
+      {sourceSolde}
 
       <div className="pilotage__vue-ensemble">
         <div className="pilotage__headline">
