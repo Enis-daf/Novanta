@@ -34,6 +34,7 @@ const AUTORISATIONS: Record<string, { ressource: string; scope: string }> = {
   "/api/external/v2/supplier_invoices": { ressource: "les factures fournisseurs", scope: "supplier_invoices:readonly" },
   "/api/external/v2/customer_invoices": { ressource: "les factures clients", scope: "customer_invoices:readonly" },
   "/api/external/v2/category_groups": { ressource: "les catégories analytiques", scope: "categories:readonly" },
+  "/api/external/v2/bank_accounts": { ressource: "les comptes bancaires et leurs soldes", scope: "bank_accounts:readonly" },
 };
 
 /** Autorisation manquante, nommée d'après l'endpoint refusé. Sans endpoint connu : transactions. */

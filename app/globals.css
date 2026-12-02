@@ -764,6 +764,115 @@ input[type="checkbox"] {
   color: var(--couleur-texte);
 }
 
+/* Origine du solde initial (saisi ou Pennylane) : une ligne discrète sous les paramètres. Le détail
+   des comptes et leur choix ne s'ouvrent qu'à la demande — pas de module bancaire dans le cockpit.
+   Messages en texte, sans bulle pastel ; le rose foncé ne signale qu'un solde non mis à jour. */
+.solde-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: calc(-1 * var(--space-2));
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.solde-source__ligne {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.solde-source__lien {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--couleur-texte);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.solde-source__lien:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.solde-source__message {
+  margin: 0;
+  color: var(--couleur-accent-fonce);
+}
+
+.solde-source__detail,
+.solde-comptes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 460px;
+  margin: 0;
+  padding: var(--space-3) 0 0;
+  border: 0;
+  border-top: 1px solid var(--couleur-bordure);
+}
+
+.solde-source__detail p,
+.solde-comptes legend {
+  margin: 0;
+}
+
+.solde-comptes legend {
+  padding: 0;
+  font-weight: 600;
+  color: var(--couleur-texte);
+}
+
+.solde-source__detail ul,
+.solde-comptes ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.solde-source__detail li,
+.solde-comptes li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+  color: var(--couleur-texte);
+}
+
+.solde-comptes label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.solde-comptes__montant {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.solde-comptes__badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--couleur-texte-secondaire);
+}
+
+.solde-source__note {
+  color: var(--couleur-texte-secondaire);
+}
+
+.solde-comptes__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
 /* Eyebrow + chiffre héro + stats secondaires : la hiérarchie vient de la taille/poids/espace,
    pas de 3 cadres séparés. Le rose ne touche que la valeur si elle est réellement critique
    (tone="danger" côté Dashboard.tsx — logique métier inchangée). Le héros (point bas) et les 2
