@@ -2943,31 +2943,50 @@ input[type="checkbox"] {
 /* Onglet Général : un document de pilotage plutôt qu'un tableau de bord. Sur desktop, deux
    colonnes égales — à gauche la performance (le P&L), à droite sa composition (structure des
    revenus puis des coûts) — séparées par un simple filet ; une seule colonne sous 900px, le point de rupture de l'app. */
-/* Passé → Général : chiffre d'affaires de l'exercice (components/PasseChiffreAffaires.tsx). Bandeau
-   compact au-dessus du P&L : deux chiffres côte à côte, empilés sur mobile, sans graphique. */
+.passe-general__gauche {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.passe-general__gauche > .passe-pnl {
+  flex: 1;
+}
+
+/* Passé → Général : chiffre d'affaires de l'exercice (components/PasseChiffreAffaires.tsx), en
+   tête de la colonne du P&L. Deux chiffres côte à côte dans la demi-largeur, sans graphique ;
+   empilés seulement sur un écran très étroit. */
 .passe-ca {
-  padding: var(--space-4) 0 var(--space-4);
+  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-3);
   border-bottom: 1px solid var(--couleur-bordure);
 }
 
 .passe-ca[aria-busy="true"] {
-  min-height: 132px;
+  min-height: 96px;
 }
 
 .passe-ca__titre {
-  margin-bottom: var(--space-2);
+  margin-bottom: var(--space-1);
 }
 
 .passe-ca__kpis {
   display: grid;
   grid-template-columns: 1fr;
-  gap: var(--space-3);
+  gap: var(--space-2);
+}
+
+@media (min-width: 480px) {
+  .passe-ca__kpis {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--space-4);
+  }
 }
 
 .passe-ca__libelle,
 .passe-ca__indisponible {
   margin: 0;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--couleur-texte);
 }
@@ -2978,25 +2997,20 @@ input[type="checkbox"] {
 }
 
 .passe-ca .passe-kpi__montant {
-  font-size: 28px;
+  font-size: 24px;
+}
+
+.passe-ca .passe-kpi__montant .mention-ttc {
+  font-size: 13px;
+}
+
+.passe-ca .passe-kpi__ratio {
+  font-size: 12px;
 }
 
 .passe-ca .passe-kpi__montant--incomplet {
-  font-size: 18px;
-  line-height: 1.6;
-}
-
-@media (min-width: 901px) {
-  .passe-ca__kpis {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 0;
-  }
-
-  /* Mêmes colonnes que le P&L et les structures, en dessous. */
-  .passe-ca__kpi + .passe-ca__kpi {
-    padding-left: var(--space-7);
-    border-left: 1px solid var(--couleur-bordure);
-  }
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 .passe-general {
@@ -3012,7 +3026,7 @@ input[type="checkbox"] {
     gap: 0;
   }
 
-  .passe-pnl {
+  .passe-general__gauche {
     padding-right: var(--space-7);
   }
 

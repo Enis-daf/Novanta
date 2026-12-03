@@ -1408,9 +1408,6 @@ export default function PasseTransactions({ organizationId, organizationName, ac
           )}
 
           {axeAConfigurer ? null : vue === "general" ? (
-            <>
-            {/* Exercice en cours, quelle que soit la période du reporting ci-dessous. */}
-            <PasseChiffreAffaires accessToken={accessToken} rechargement={rechargement} exercice={`${configExercice.mois}-${configExercice.jour}`} />
             <PasseGeneral
               pnl={pnlAffiche}
               teintes={teintesCategories}
@@ -1418,8 +1415,9 @@ export default function PasseTransactions({ organizationId, organizationName, ac
               onOuvrir={setVue}
               onDefinirCible={voirCibles}
               onConfigurerTva={() => setVue("mapping")}
+              // Exercice en cours, quelle que soit la période du reporting.
+              entete={<PasseChiffreAffaires accessToken={accessToken} rechargement={rechargement} exercice={`${configExercice.mois}-${configExercice.jour}`} />}
             />
-            </>
           ) : estMetriqueDetail(vue) ? (
             // `key` : changer d'onglet remonte l'écran, donc réinitialise ses filtres locaux
             // (catégorie, mois) ; la période, elle, vit ici et reste inchangée.
