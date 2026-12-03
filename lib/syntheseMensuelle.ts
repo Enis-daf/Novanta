@@ -43,6 +43,9 @@ export interface ParametresSyntheseMensuelle {
   // Occurrences de Charges fixes remplacées par une facture fournisseur (rapprochement confirmé) :
   // elles ne génèrent aucun flux, la facture portant seule la dépense. Absent = aucun remplacement.
   remplacements?: Remplacements;
+  // Flux des scénarios stratégiques actifs Planifiés de la fenêtre (mêmes flux que la courbe, voir
+  // ParametresProjectionCash.fluxComplementaires). Ligne affichée seulement s'il y en a.
+  fluxScenarios?: readonly { date: string; montant: number }[];
 }
 
 const NOMS_MOIS_COURTS = [
@@ -217,6 +220,7 @@ export function calculerSyntheseMensuelle(params: ParametresSyntheseMensuelle): 
     rentreesRegulieres,
     facturesPrevisionnelles = [],
     remplacements,
+    fluxScenarios = [],
   } = params;
 
   if (!estDateValide(dateReleve)) {
@@ -236,6 +240,10 @@ export function calculerSyntheseMensuelle(params: ParametresSyntheseMensuelle): 
     ligne("Charges fixes", occurrencesChargesFixes(chargesFixes, rentreesRegulieres, debut, fin, remplacements), mois),
     ligne("Autres dépenses", occurrencesAutresDepenses(autresDepenses, dateReleve, debut, fin), mois),
   ];
+  const occurrencesScenarios = fluxScenarios
+    .filter((f) => estDateValide(f.date) && parseDateISO(f.date) >= debut && parseDateISO(f.date) <= fin)
+    .map((f) => ({ date: parseDateISO(f.date), montant: f.montant }));
+  if (occurrencesScenarios.length > 0) lignes.push(ligne("Scénarios planifiés", occurrencesScenarios, mois));
 
   return { mois, lignes };
 }

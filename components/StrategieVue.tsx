@@ -1,0 +1,185 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { formatMontant } from "@/lib/format";
+import { FluxDate, HORIZONS_STRATEGIQUES, HorizonStrategique, projectionStrategique } from "@/lib/strategieConsolidation";
+import type { ModeleStrategique } from "@/lib/strategieMoteur";
+import { AVERTISSEMENT_ACTIVITE, LIBELLES_HORIZON, libelleMois, nouveauModele } from "@/lib/strategieEcran";
+import StrategieCourbe from "@/components/StrategieCourbe";
+import StrategieFiche from "@/components/StrategieFiche";
+
+interface StrategieVueProps {
+  accessToken: string | null;
+  soldeInitial: number;
+  dateDepart: string;
+  fluxTactiques: FluxDate[];
+  modeles: ModeleStrategique[];
+  onModelesModifies: () => void;
+}
+
+// Vue Stratégique (offre Pilotage) : trésorerie TOTALE de l'entreprise à 1 / 3 / 5 ans — Futur
+// jusqu'à J+180, puis l'Activité actuelle, plus les scénarios actifs. Pas d'« avec / sans » ici :
+// c'est le rôle de la fiche scénario.
+export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, onModelesModifies }: StrategieVueProps) {
+  const [horizon, setHorizon] = useState<HorizonStrategique>(60);
+  const [ouvert, setOuvert] = useState<ModeleStrategique | null>(null);
+  const [courbeVisible, setCourbeVisible] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [enCours, setEnCours] = useState<string | null>(null);
+
+  const activite = modeles.find((m) => m.type === "activite");
+  const scenarios = modeles.filter((m) => m.type === "scenario");
+
+  const projection = useMemo(
+    () => projectionStrategique({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles }),
+    [soldeInitial, dateDepart, horizon, fluxTactiques, modeles]
+  );
+
+  const basculer = async (scenario: ModeleStrategique) => {
+    if (!accessToken) return;
+    setErreur(null);
+    setEnCours(scenario.id);
+    try {
+      const reponse = await fetch(`/api/strategique/${scenario.id}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ actif: !scenario.actif }),
+      });
+      if (!reponse.ok) throw new Error(((await reponse.json().catch(() => ({}))) as { error?: string }).error ?? "Le scénario n'a pas pu être modifié.");
+      onModelesModifies();
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnCours(null);
+    }
+  };
+
+  const selecteurHorizon = (
+    <div className="selecteur" role="radiogroup" aria-label="Horizon">
+      {HORIZONS_STRATEGIQUES.map((h) => (
+        <button
+          key={h}
+          type="button"
+          role="radio"
+          aria-checked={horizon === h}
+          className={`btn-secondaire${horizon === h ? " btn-module--actif" : ""}`}
+          onClick={() => setHorizon(h)}
+        >
+          {LIBELLES_HORIZON[h]}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (ouvert) {
+    return (
+      <StrategieFiche
+        key={ouvert.id}
+        accessToken={accessToken}
+        initial={ouvert}
+        estNouveau={!modeles.some((m) => m.id === ouvert.id)}
+        modeles={modeles}
+        soldeInitial={soldeInitial}
+        dateDepart={dateDepart}
+        fluxTactiques={fluxTactiques}
+        horizon={horizon}
+        selecteurHorizon={selecteurHorizon}
+        onRetour={() => setOuvert(null)}
+        onEnregistre={() => {
+          onModelesModifies();
+          setOuvert(null);
+        }}
+      />
+    );
+  }
+
+  const { kpis } = projection;
+  const kpi = (libelle: string, valeur: string, danger = false, sousValeur?: string) => (
+    <div className="strategie-kpi">
+      <p className="strategie-kpi__libelle">{libelle}</p>
+      <p className={`strategie-kpi__valeur${danger ? " strategie-kpi__valeur--danger" : ""}`}>{valeur}</p>
+      {sousValeur && <p className="strategie-kpi__sous">{sousValeur}</p>}
+    </div>
+  );
+
+  return (
+    <div className="strategie">
+      <div className="strategie-entete">
+        <div>
+          <h3>Trésorerie de l&apos;entreprise à {LIBELLES_HORIZON[horizon]}</h3>
+          <p className="fiabilite-note">
+            Futur jusqu&apos;au {libelleJour(projection.frontiere)}, puis l&apos;Activité actuelle — plus les scénarios cochés.
+          </p>
+        </div>
+        {selecteurHorizon}
+      </div>
+
+      {!projection.activiteRenseignee && <p className="fiabilite-alerte strategie-alerte">{AVERTISSEMENT_ACTIVITE}</p>}
+
+      <div className="strategie-kpis">
+        {kpi("Trésorerie minimale projetée", formatMontant(kpis.tresorerieMin), kpis.tresorerieMin < 0, `fin ${libelleMois(kpis.moisPointBas)}`)}
+        {kpi("Besoin de financement maximal", formatMontant(kpis.besoinFinancementMax), kpis.besoinFinancementMax > 0)}
+        {kpi("Trésorerie en fin d'horizon", formatMontant(kpis.tresorerieFin), kpis.tresorerieFin < 0)}
+        {kpi("CA des 12 derniers mois", formatMontant(kpis.caAnnuelFinal))}
+        {kpi("BFR projeté", formatMontant(kpis.bfrFinal))}
+        {kpi("Dette restante", formatMontant(kpis.detteRestante))}
+      </div>
+
+      <div>
+        <button type="button" className="btn-secondaire" onClick={() => setCourbeVisible((v) => !v)} aria-expanded={courbeVisible}>
+          {courbeVisible ? "Masquer l'évolution" : "Voir l'évolution"}
+        </button>
+        {courbeVisible && (
+          <div className="strategie-courbe">
+            <StrategieCourbe series={[{ cle: "total", libelle: "Trésorerie", couleur: "#f02894", valeurs: projection.mois }]} />
+          </div>
+        )}
+      </div>
+
+      <section className="strategie-bloc" aria-label="Activité actuelle">
+        <div className="strategie-bloc__entete">
+          <h4>Activité actuelle</h4>
+          <button type="button" className="btn-secondaire" onClick={() => setOuvert(activite ?? nouveauModele("activite", 0))}>
+            {activite ? "Modifier" : "Renseigner"}
+          </button>
+        </div>
+        <p className="fiabilite-note">
+          Socle permanent, toujours inclus : il prend le relais de Futur au-delà de 180 jours.
+          {activite ? ` ${activite.lignes.length} ligne${activite.lignes.length > 1 ? "s" : ""}.` : " Pas encore renseignée."}
+        </p>
+      </section>
+
+      <section className="strategie-bloc" aria-label="Scénarios">
+        <div className="strategie-bloc__entete">
+          <h4>Scénarios</h4>
+          <button type="button" className="btn-secondaire" onClick={() => setOuvert(nouveauModele("scenario", scenarios.length + 1))}>
+            + Nouveau scénario
+          </button>
+        </div>
+        {erreur && <p className="fiabilite-alerte">{erreur}</p>}
+        {scenarios.length === 0 ? (
+          <p className="fiabilite-note">Aucun scénario. Un scénario représente un projet ou une décision : ouverture d&apos;un pays, nouveau produit, recrutement…</p>
+        ) : (
+          <ul className="strategie-scenarios">
+            {scenarios.map((s) => (
+              <li key={s.id} className="strategie-scenario">
+                <label className="strategie-scenario__coche">
+                  <input type="checkbox" checked={s.actif} disabled={enCours === s.id || !accessToken} onChange={() => basculer(s)} />
+                  <span className="visuellement-masque">{s.actif ? "Retirer de la projection" : "Ajouter à la projection"}</span>
+                </label>
+                <button type="button" className="strategie-scenario__nom" onClick={() => setOuvert(s)}>
+                  {s.nom}
+                </button>
+                <span className="strategie-scenario__statut">{s.statut === "en_execution" ? "En exécution" : "Planifié"}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function libelleJour(date: string): string {
+  return new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "long", year: "numeric" }).format(new Date(`${date}T00:00:00`));
+}

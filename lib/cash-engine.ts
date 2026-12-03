@@ -37,6 +37,11 @@ export interface ParametresProjectionCash {
   // projection — jamais placée d'office au premier jour. Absent = aucune estimation (Flux de tréso).
   // La date saisie et l'échéance de la facture ne sont jamais modifiées.
   datesEstimees?: ReadonlyMap<string, string>;
+  // Flux des scénarios stratégiques actifs PLANIFIÉS sur la fenêtre du cockpit, déjà sélectionnés
+  // par la matrice canonique (lib/strategieConsolidation.ts::fluxScenariosCockpit). Ajoutés à la
+  // courbe et aux KPIs seulement : jamais à listerFluxProjetes (fiabilité, prévision probabiliste),
+  // qui ne portent que sur les données de Futur. Absent = aucun.
+  fluxComplementaires?: readonly { date: string; montant: number }[];
 }
 
 export interface ResultatProjectionCash {
@@ -228,6 +233,9 @@ export function calculerProjectionCash(params: ParametresProjectionCash): Result
 
   const fluxParDate = new Map<string, number>();
   for (const flux of listerFluxProjetes(params)) {
+    fluxParDate.set(flux.date, (fluxParDate.get(flux.date) ?? 0) + flux.montant);
+  }
+  for (const flux of params.fluxComplementaires ?? []) {
     fluxParDate.set(flux.date, (fluxParDate.get(flux.date) ?? 0) + flux.montant);
   }
 
