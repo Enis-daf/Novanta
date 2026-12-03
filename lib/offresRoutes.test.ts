@@ -34,8 +34,27 @@ describe("routes serveur soumises à l'offre", () => {
 describe("écrans du module Passé soumis à l'offre", () => {
   const passe = readFileSync(join(process.cwd(), "components/PasseTransactions.tsx"), "utf8");
 
-  test("la synchronisation n'appelle la route BFR que si l'offre inclut le BFR", () => {
-    assert.match(passe, /if \(droits\.capacites\.canViewWorkingCapital\) \{\s+try \{\s+const factures = await synchroniserFacturesBfr/);
+  test("la synchronisation ne date les règlements (BFR) que si l'offre inclut le BFR", () => {
+    assert.ok(passe.includes("await synchroniserFacturesBfr(accessToken, setSyncMessage, fetch, crypto.randomUUID(), droits.capacites.canViewWorkingCapital)"));
+  });
+
+  test("route BFR : la liste des factures suit le module Passé, la datation des règlements exige le BFR", () => {
+    const bfr = readFileSync(join(process.cwd(), "app/api/passe/bfr/route.ts"), "utf8");
+    assert.ok(bfr.includes("moduleActifPourOrganisation(supabase, company.id, \"past\")"));
+    assert.ok(bfr.includes('if (etape === "reglements" && !(await chargerDroitsOrganisation(supabase, company.id)).capacites.canViewWorkingCapital)'));
+  });
+
+  test("chiffre d'affaires de Général : module Passé exigé, factures prévisionnelles lues seulement avec Futur", () => {
+    const ca = readFileSync(join(process.cwd(), "app/api/passe/chiffre-affaires/route.ts"), "utf8");
+    assert.match(ca, /await chargerDroitsOrganisation\(/);
+    assert.ok(ca.includes("if (!capacites.canViewReporting) return NextResponse.json("));
+    assert.ok(ca.includes("avecFutur = capacites.canViewForecast;"));
+    // forecast_customer_invoices n'est lue que dans la branche avecFutur.
+    const lecture = ca.indexOf("await chargerPrevisionnelles(");
+    assert.ok(lecture > ca.indexOf("if (avecFutur) {"));
+    assert.equal(ca.split("await chargerPrevisionnelles(").length, 2);
+    // Aucune synchronisation Pennylane à l'ouverture de Général.
+    assert.ok(!/pennylane(Client|Repository)|obtenirTokenPennylane/.test(ca));
   });
 
   test("l'export PDF ne charge et n'ajoute le BFR et les écarts que si l'offre les inclut", () => {

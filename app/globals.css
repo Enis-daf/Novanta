@@ -2943,6 +2943,62 @@ input[type="checkbox"] {
 /* Onglet Général : un document de pilotage plutôt qu'un tableau de bord. Sur desktop, deux
    colonnes égales — à gauche la performance (le P&L), à droite sa composition (structure des
    revenus puis des coûts) — séparées par un simple filet ; une seule colonne sous 900px, le point de rupture de l'app. */
+/* Passé → Général : chiffre d'affaires de l'exercice (components/PasseChiffreAffaires.tsx). Bandeau
+   compact au-dessus du P&L : deux chiffres côte à côte, empilés sur mobile, sans graphique. */
+.passe-ca {
+  padding: var(--space-4) 0 var(--space-4);
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+
+.passe-ca[aria-busy="true"] {
+  min-height: 132px;
+}
+
+.passe-ca__titre {
+  margin-bottom: var(--space-2);
+}
+
+.passe-ca__kpis {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--space-3);
+}
+
+.passe-ca__libelle,
+.passe-ca__indisponible {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--couleur-texte);
+}
+
+.passe-ca__indisponible {
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+}
+
+.passe-ca .passe-kpi__montant {
+  font-size: 28px;
+}
+
+.passe-ca .passe-kpi__montant--incomplet {
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+@media (min-width: 901px) {
+  .passe-ca__kpis {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 0;
+  }
+
+  /* Mêmes colonnes que le P&L et les structures, en dessous. */
+  .passe-ca__kpi + .passe-ca__kpi {
+    padding-left: var(--space-7);
+    border-left: 1px solid var(--couleur-bordure);
+  }
+}
+
 .passe-general {
   display: grid;
   grid-template-columns: 1fr;
