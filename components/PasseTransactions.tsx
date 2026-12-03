@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import PasseEcarts, { SelectionsEcarts } from "./PasseEcarts";
 import PasseObjectifs from "./PasseObjectifs";
 import PasseGeneral from "./PasseGeneral";
+import PasseChiffreAffaires from "./PasseChiffreAffaires";
 import PasseMappingTable from "./PasseMappingTable";
 import PasseSelecteurPeriode from "./PasseSelecteurPeriode";
 import PasseSelecteurBase from "./PasseSelecteurBase";
@@ -814,7 +815,8 @@ export default function PasseTransactions({ organizationId, organizationName, ac
   // Une seule action pour l'utilisateur, deux chaînes côté serveur enchaînées : les transactions de la
   // période (/api/passe/sync), puis les factures et leurs règlements pour le BFR (/api/passe/bfr), en
   // séquence car elles partagent le plafond d'appels Pennylane. L'échec de l'une n'empêche pas l'autre.
-  // Sans le BFR dans l'offre, seules les transactions sont synchronisées (la route BFR refuserait).
+  // Sans le BFR dans l'offre, seule la liste des factures est synchronisée (CA facturé de
+  // Général), sans la datation des règlements (la route BFR la refuserait).
   const synchroniser = async () => {
     if (syncEnCours || !periodeOk) return;
     setSyncEnCours(true);
@@ -849,21 +851,19 @@ export default function PasseTransactions({ organizationId, organizationName, ac
     } catch {
       erreurs.add(INDISPONIBLE);
     }
-    if (droits.capacites.canViewWorkingCapital) {
-      try {
-        const factures = await synchroniserFacturesBfr(accessToken, setSyncMessage);
-        if (factures.statut === "termine") {
-          phrases.push(
-            factures.restantes > 0
-              ? `Synchronisation des factures interrompue : ${factures.restantes} restent à dater. Relancez-la pour reprendre.`
-              : `${pluriel(factures.factures, "facture Pennylane à jour", "factures Pennylane à jour")}.${
-                  factures.listeComplete ? "" : " Liste très volumineuse : certaines factures anciennes peuvent manquer."
-                }`
-          );
-        }
-      } catch (e) {
-        erreurs.add(e instanceof Error && !(e instanceof TypeError) && e.message ? e.message : INDISPONIBLE);
+    try {
+      const factures = await synchroniserFacturesBfr(accessToken, setSyncMessage, fetch, crypto.randomUUID(), droits.capacites.canViewWorkingCapital);
+      if (factures.statut === "termine") {
+        phrases.push(
+          factures.restantes > 0
+            ? `Synchronisation des factures interrompue : ${factures.restantes} restent à dater. Relancez-la pour reprendre.`
+            : `${pluriel(factures.factures, "facture Pennylane à jour", "factures Pennylane à jour")}.${
+                factures.listeComplete ? "" : " Liste très volumineuse : certaines factures anciennes peuvent manquer."
+              }`
+        );
       }
+    } catch (e) {
+      erreurs.add(e instanceof Error && !(e instanceof TypeError) && e.message ? e.message : INDISPONIBLE);
     }
     setSyncMessage(phrases.length > 0 ? phrases.join(" ") : null);
     setSyncErreur(erreurs.size > 0 ? [...erreurs].join(" ") : null);
@@ -1415,6 +1415,8 @@ export default function PasseTransactions({ organizationId, organizationName, ac
               onOuvrir={setVue}
               onDefinirCible={voirCibles}
               onConfigurerTva={() => setVue("mapping")}
+              // Exercice en cours, quelle que soit la période du reporting.
+              entete={<PasseChiffreAffaires accessToken={accessToken} rechargement={rechargement} exercice={`${configExercice.mois}-${configExercice.jour}`} />}
             />
           ) : estMetriqueDetail(vue) ? (
             // `key` : changer d'onglet remonte l'écran, donc réinitialise ses filtres locaux

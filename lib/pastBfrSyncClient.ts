@@ -2,7 +2,8 @@
  * Étape « factures et règlements » de l'unique bouton « Synchroniser Pennylane » du module Passé,
  * côté navigateur. Deux étapes serveur (voir app/api/passe/bfr/route.ts) : les factures, puis la
  * datation des règlements, rappelée tant qu'il en reste. `onEtape` dit l'étape réellement en cours ;
- * le compteur n'apparaît que lorsque le serveur a donné le nombre de factures à dater.
+ * le compteur n'apparaît que lorsque le serveur a donné le nombre de factures à dater. Sans le BFR
+ * dans l'offre, seule l'étape « factures » est appelée (source du CA facturé de Général).
  */
 
 export const MAX_APPELS_SYNCHRO = 40;
@@ -17,7 +18,10 @@ export async function synchroniserFacturesBfr(
   accessToken: string,
   onEtape: (message: string) => void,
   envoyer: typeof fetch = fetch,
-  synchro: string = crypto.randomUUID()
+  synchro: string = crypto.randomUUID(),
+  // false : la liste des factures seulement (CA facturé de Général), sans la datation des
+  // règlements, propre au BFR — offre sans BFR.
+  avecReglements = true
 ): Promise<ResultatSynchroFactures> {
   class HorsOffre extends Error {}
   const appeler = async (etape: "factures" | "reglements") => {
@@ -34,7 +38,7 @@ export async function synchroniserFacturesBfr(
   try {
     onEtape("Récupération des factures Pennylane…");
     const factures = await appeler("factures");
-    let restantes: number = factures.aDater ?? 0;
+    let restantes: number = avecReglements ? (factures.aDater ?? 0) : 0;
     // Un lot interrompu sans aucune facture datée (Pennylane indisponible) : deux de suite, et la
     // synchronisation s'arrête — ce qui est daté reste acquis, une relance reprendra.
     let lotsVides = 0;
