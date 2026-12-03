@@ -6492,3 +6492,225 @@ button.passe-cible--lien:focus-visible,
   display: inline-flex;
   min-width: 150px;
 }
+
+/* ---------- Futur · Stratégique (scénarios 1 / 3 / 5 ans, offre Pilotage) ---------- */
+
+.strategie {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  color: var(--couleur-texte);
+}
+
+.strategie h3,
+.strategie h4 {
+  margin: 0;
+  font-style: normal;
+}
+
+.strategie h3 {
+  font-size: 18px;
+}
+
+.strategie h4 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.strategie-entete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.strategie-entete > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.strategie-alerte {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.strategie-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-4) var(--space-5);
+}
+
+.strategie-kpi__libelle {
+  margin: 0 0 2px;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-kpi__valeur {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.strategie-kpi__valeur--danger {
+  color: var(--couleur-accent-fonce);
+}
+
+.strategie-kpi__sous {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-courbe {
+  margin-top: var(--space-3);
+}
+
+.strategie-bloc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--couleur-bordure);
+}
+
+.strategie-bloc__entete {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.strategie-scenarios {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.strategie-scenario {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+
+.strategie-scenario__coche {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.strategie-scenario__nom {
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--couleur-texte);
+  cursor: pointer;
+}
+
+.strategie-scenario__nom:hover {
+  text-decoration: underline;
+}
+
+.strategie-scenario__statut {
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-titre {
+  font: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 4px 0;
+  border: 0;
+  border-bottom: 1px solid var(--couleur-filet);
+  background: transparent;
+  color: var(--couleur-texte);
+}
+
+.strategie-ligne {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px dashed var(--couleur-bordure);
+}
+
+.strategie-ligne__tete {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.strategie-ligne__libelle {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.strategie-ligne__options,
+.strategie-annees,
+.strategie-saison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.strategie-champ {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-annees input {
+  width: 110px;
+}
+
+.strategie-saison input {
+  width: 64px;
+}
+
+.strategie-saison__total {
+  margin: 0;
+  font-size: 12px;
+}
+
+.strategie-saison__total--ko {
+  color: var(--couleur-accent-fonce);
+  font-weight: 600;
+}
+
+.strategie-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.strategie-actions .btn-add {
+  margin-top: 0;
+}
+
+.visuellement-masque {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
