@@ -7,6 +7,8 @@ import type { ModeleStrategique } from "@/lib/strategieMoteur";
 import { AVERTISSEMENT_ACTIVITE, LIBELLES_HORIZON, libelleMois, nouveauModele } from "@/lib/strategieEcran";
 import StrategieCourbe from "@/components/StrategieCourbe";
 import StrategieFiche from "@/components/StrategieFiche";
+import StrategiePnl from "@/components/StrategiePnl";
+import { pnlLongTerme } from "@/lib/strategiePnl";
 
 interface StrategieVueProps {
   accessToken: string | null;
@@ -17,13 +19,14 @@ interface StrategieVueProps {
   onModelesModifies: () => void;
 }
 
-// Vue Stratégique (offre Pilotage) : trésorerie TOTALE de l'entreprise à 1 / 3 / 5 ans — Futur
+// Vue Long terme (offre Pilotage) : trésorerie TOTALE de l'entreprise à 1 / 3 / 5 ans — Futur
 // jusqu'à J+180, puis l'Activité actuelle, plus les scénarios actifs. Pas d'« avec / sans » ici :
 // c'est le rôle de la fiche scénario.
 export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, onModelesModifies }: StrategieVueProps) {
   const [horizon, setHorizon] = useState<HorizonStrategique>(60);
   const [ouvert, setOuvert] = useState<ModeleStrategique | null>(null);
   const [courbeVisible, setCourbeVisible] = useState(false);
+  const [vueEvolution, setVueEvolution] = useState<"pnl" | "tresorerie">("pnl");
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState<string | null>(null);
 
@@ -34,6 +37,11 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
     () => projectionStrategique({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles }),
     [soldeInitial, dateDepart, horizon, fluxTactiques, modeles]
   );
+  // P&L : années de l'horizon, hypothèses économiques (consolidation de l'entreprise, sans frontière).
+  const pnl = useMemo(() => {
+    const annees = [...new Set(projection.mois.map((m) => Number(m.cle.slice(0, 4))))];
+    return pnlLongTerme(projection.entreprise, annees);
+  }, [projection]);
 
   const basculer = async (scenario: ModeleStrategique) => {
     if (!accessToken) return;
@@ -139,8 +147,26 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
           {courbeVisible ? "Masquer l'évolution" : "Voir l'évolution"}
         </button>
         {courbeVisible && (
-          <div className="strategie-courbe">
-            <StrategieCourbe series={[{ cle: "total", libelle: "Trésorerie", couleur: "#f02894", valeurs: projection.mois }]} />
+          <div className="strategie-evolution">
+            <div className="selecteur" role="radiogroup" aria-label="Vue de l'évolution">
+              {(
+                [
+                  ["pnl", "P&L annuel"],
+                  ["tresorerie", "Trésorerie"],
+                ] as const
+              ).map(([cle, texte]) => (
+                <button key={cle} type="button" role="radio" aria-checked={vueEvolution === cle} className={`btn-secondaire${vueEvolution === cle ? " btn-module--actif" : ""}`} onClick={() => setVueEvolution(cle)}>
+                  {texte}
+                </button>
+              ))}
+            </div>
+            {vueEvolution === "pnl" ? (
+              <StrategiePnl pnl={pnl} />
+            ) : (
+              <div className="strategie-courbe">
+                <StrategieCourbe series={[{ cle: "total", libelle: "Trésorerie", couleur: "#f02894", valeurs: projection.mois }]} />
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -179,7 +205,7 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
                 <button type="button" className="strategie-scenario__nom" onClick={() => setOuvert(s)}>
                   {s.nom}
                 </button>
-                <span className="strategie-scenario__statut">{s.statut === "en_execution" ? "En exécution" : "Planifié"}</span>
+                <span className="strategie-scenario__statut">{s.actif ? "Actif" : "Inactif"}</span>
               </li>
             ))}
           </ul>

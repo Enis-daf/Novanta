@@ -13,7 +13,7 @@ import {
   ResultatModele,
   SelectionSources,
 } from "./strategieMoteur";
-import { analyserScenario, calculerEntreprise, fluxScenariosCockpit, projectionStrategique } from "./strategieConsolidation";
+import { analyserScenario, calculerEntreprise, fluxModelesRetenus, projectionStrategique } from "./strategieConsolidation";
 import { referencesActiviteRompues, validerModele, versDocument, versModele } from "./strategieApi";
 import { parseDateISO } from "./dates";
 
@@ -42,7 +42,9 @@ function ligne(direction: "entree" | "sortie", extra: Partial<LigneStrategique> 
     sources: null,
     taux: null,
     decalage: "meme_periode",
+    repartition: null,
     montantInitial: null,
+    etage: null,
     ...extra,
   };
 }
@@ -338,7 +340,8 @@ describe("TEST L — économie de dépense", () => {
     const economie = ligne("sortie", { libelle: "Marketing", montantsAnnuels: { "2027": -30_000 } });
     const s = modele("scenario", { lignes: [economie] });
     assert.equal(validerModele(s).ok, true);
-    const analyse = analyserScenario({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [], modeles: [s] }, s.id);
+    // Départ 2026-07-01 : 2027 est entièrement au-delà de J+180.
+    const analyse = analyserScenario({ soldeInitial: 0, dateDepart: "2026-07-01", horizonMois: 18, fluxTactiques: [], modeles: [s] }, s.id);
     assert.equal(analyse.kpis.cashCumule, 30_000);
     assert.equal(analyse.impactEconomique.rubriques.chargesSpecifiques["2027"], 30_000);
   });
@@ -347,7 +350,7 @@ describe("TEST L — économie de dépense", () => {
     const perte = ligne("entree", { libelle: "Perte client", mode: "ponctuel", montantsAnnuels: null, montant: -150_000, dateDebut: "2027-03-15" });
     const s = modele("scenario", { lignes: [perte] });
     assert.equal(validerModele(s).ok, true);
-    assert.equal(projectionStrategique({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [], modeles: [s] }).kpis.tresorerieFin, -150_000);
+    assert.equal(projectionStrategique({ soldeInitial: 0, dateDepart: "2026-07-01", horizonMois: 18, fluxTactiques: [], modeles: [s] }).kpis.tresorerieFin, -150_000);
   });
 
   test("Activité actuelle : montant négatif refusé avec un message explicite ; principal d'emprunt toujours > 0", () => {
@@ -467,68 +470,38 @@ describe("TEST Q — compatibilité des modèles existants", () => {
 });
 
 describe("TEST R — coordination tactique : aucun double compte", () => {
-  // Décision d'Enis (2026-12-07) : un scénario Planifié n'est pas dans Futur — ni son CA, ni les
-  // charges et le BFR qu'il induit sur l'Activité actuelle. Ses effets induits comptent donc dès le
-  // départ. Un scénario En exécution est déjà dans Futur : avant J+180, Futur fait foi pour tout.
-  const somme = (flux: { montant: number }[]) => arrondi(flux.reduce((a, f) => a + f.montant, 0));
-
-  test("cockpit 180 jours, scénario planifié : la hausse ET ses effets induits sur l'Activité actuelle", () => {
-    const { activite, couts } = entreprise();
-    const { delta, scenario } = hausse(10);
-    const flux = fluxScenariosCockpit([activite, scenario], DEPART, 180);
-    // 10 % du CA de référence, janvier → juin : 50 000 € exactement (arrondi sur le cumul).
-    assert.equal(somme(flux.filter((f) => f.origineId === delta.id)), 50_000);
-    // Charges induites : 35 % de la hausse, soit 17 500 € sur janvier → juin.
-    assert.equal(somme(flux.filter((f) => f.origineId === couts.id)), -17_500);
-    // BFR induit : 12 % de la hausse annuelle (12 000 €), consommé au rythme du CA : 6 000 € à fin juin.
-    assert.equal(somme(flux.filter((f) => f.nature === "bfr")), -6_000);
-    // Rien d'autre de l'Activité actuelle : son niveau de référence reste dans Futur.
-    assert.ok(flux.every((f) => f.modeleId === scenario.id || f.origineId === couts.id || f.nature === "bfr"));
-  });
-
-  test("cockpit 180 jours, scénario en exécution : rien (Futur fait foi)", () => {
+  // Itération 3 (décision d'Enis) : plus de Planifié / En exécution. Jusqu'à J+180, Futur représente
+  // toute la trésorerie : aucune hypothèse du Long terme n'est ajoutée, ni d'un scénario, ni de ses
+  // effets induits. Au-delà, Activité actuelle + scénarios actifs.
+  test("avant J+180 : aucun flux du Long terme, quel que soit l'ancien statut", () => {
     const { activite } = entreprise();
-    const { scenario } = hausse(10, caTotalActivite, { statut: "en_execution" });
-    assert.equal(fluxScenariosCockpit([activite, scenario], DEPART, 180).length, 0);
+    for (const statut of ["planifie", "en_execution"] as const) {
+      const { scenario } = hausse(10, caTotalActivite, { statut });
+      const retenus = fluxModelesRetenus([activite, scenario], DEPART, "2027-06-30");
+      assert.equal(retenus.length, 0);
+    }
   });
 
-  test("planifié et en exécution ensemble : seuls les effets induits du planifié avant J+180", () => {
-    const { activite, couts } = entreprise();
-    const planifie = hausse(10);
-    const enCours = hausse(20, caTotalActivite, { statut: "en_execution" });
-    const flux = fluxScenariosCockpit([activite, planifie.scenario, enCours.scenario], DEPART, 180);
-    assert.equal(somme(flux.filter((f) => f.origineId === planifie.delta.id)), 50_000);
-    assert.equal(somme(flux.filter((f) => f.origineId === enCours.delta.id)), 0);
-    assert.equal(somme(flux.filter((f) => f.origineId === couts.id)), -17_500);
-  });
-
-  test("fiche d'un scénario planifié démarrant avant J+180 : CA et effets induits sur la même période", () => {
-    const { activite } = entreprise();
-    const { scenario } = hausse(10);
-    const analyse = analyserScenario({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [], modeles: [activite, scenario] }, scenario.id);
-    const r = analyse.impactEconomique.rubriques;
-    assert.equal(r.caAdditionnel["2027"], 100_000);
-    assert.equal(r.chargesExistantes["2027"], -35_000);
-    assert.equal(r.bfr["2027"], -12_000);
-    assert.equal(analyse.impactEconomique.totaux["2027"], 53_000);
-  });
-
-  test("au-delà de J+180 : effets indirects comptés (Activité actuelle en modèle)", () => {
+  test("projection : rien avant J+180, puis Activité actuelle + scénario", () => {
     const { activite } = entreprise();
     const { scenario } = hausse(10);
     const p = projectionStrategique({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [], modeles: [activite, scenario] });
+    assert.ok(p.mois.filter((m) => m.cle <= "2027-06").every((m) => m.modeles === 0));
     const juillet = p.mois.find((m) => m.cle === "2027-07")!;
     // Juillet : CA 83 333,33 + hausse 8 333,33 − coûts 35 % × 91 666,67 − BFR (12 % × 1,1 M€ − niveau de juin) / 6 mois restants.
     assert.ok(juillet.modeles < 83_333.33 + 8_333.33 - 32_083.33);
   });
 
-  test("projection : avant J+180, l'Activité actuelle ne compte que pour les effets induits du planifié", () => {
+  test("fiche : même règle que la page (impact cumulé = écart des deux projections)", () => {
     const { activite } = entreprise();
-    const sans = projectionStrategique({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 6, fluxTactiques: [], modeles: [activite] });
-    assert.ok(sans.mois.every((m) => m.modeles === 0));
     const { scenario } = hausse(10);
-    const avec = projectionStrategique({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 6, fluxTactiques: [], modeles: [activite, scenario] });
-    // 50 000 − 17 500 − 6 000 sur janvier → juin.
-    assert.equal(arrondi(avec.mois.reduce((a, m) => a + m.modeles, 0)), 26_500);
+    const params = { soldeInitial: 0, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [], modeles: [activite, scenario] };
+    const analyse = analyserScenario(params, scenario.id);
+    const avec = projectionStrategique(params);
+    const sans = projectionStrategique({ ...params, modeles: [activite] });
+    assert.equal(analyse.kpis.cashCumule, arrondi(avec.kpis.tresorerieFin - sans.kpis.tresorerieFin));
+    // Juillet → décembre seulement : 50 000 de CA additionnel.
+    assert.equal(analyse.impactEconomique.rubriques.caAdditionnel["2027"], 50_000);
+    assert.equal(analyse.impactEconomique.rubriques.chargesExistantes["2027"], -17_500);
   });
 });

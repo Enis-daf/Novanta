@@ -3,7 +3,7 @@ import { accesStrategie } from "@/lib/strategieAcces";
 import { basculerScenario, supprimerScenario } from "@/lib/strategieRepository";
 import { estUuid, validerBascule } from "@/lib/strategieApi";
 
-// Un scénario : cocher / décocher, Planifié / En exécution, suppression. Jamais l'Activité actuelle
+// Un scénario : cocher / décocher, suppression. Jamais l'Activité actuelle
 // (toujours active, non supprimable). Offre Pilotage revérifiée à chaque appel.
 
 export const dynamic = "force-dynamic";

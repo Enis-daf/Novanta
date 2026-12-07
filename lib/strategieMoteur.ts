@@ -1,5 +1,6 @@
 import { ajouterMois, estDateValide, genererOccurrencesRecurrentes, parseDateISO, toISODate } from "./dates";
 import { montantMoisSaisonnalise, repartitionUniforme } from "./saisonnalite";
+import type { GroupeEtage } from "./futurPnl";
 
 // Moteur stratégique (offre Pilotage) : transforme les HYPOTHÈSES d'un modèle (Activité actuelle ou
 // scénario) en séries économiques puis en flux de trésorerie datés. Aucune règle de fenêtre ici
@@ -14,8 +15,10 @@ import { montantMoisSaisonnalise, repartitionUniforme } from "./saisonnalite";
 //    occurrence par mois ancrée sur le jour de la date de début (même convention que les Rentrées
 //    régulières) ;
 //  - ligne calculée : coefficient × une SÉLECTION de sources (une ligne, plusieurs lignes, ou le CA
-//    total), sur les montants mensuels des sources ; ou, avec décalage, sur les montants annuels de
-//    l'année précédente (année suivante uniquement, ou récurrent cumulé) ;
+//    total). Deux paramètres indépendants : la RÉPARTITION (variable : suit les mois de sa base ;
+//    lissée : montant annuel à parts égales sur les mois où la base existe) et le DÉBUT de l'impact
+//    (immédiat : année N sur la base N ; année suivante : année N sur la base N−1), plus, en année
+//    suivante, le récurrent cumulé (Récurrent(N) = Récurrent(N−1) + Base(N−1) × coefficient) ;
 //  - ligne ponctuelle : un montant à une date ;
 //  - BFR en % d'une sélection : seule la VARIATION du BFR touche la trésorerie ;
 //  - emprunt à taux fixe : versement, différé (intérêts seuls), échéances constantes.
@@ -35,7 +38,16 @@ export type ModeLigne = "annuel" | "calcule" | "ponctuel";
 export type NatureEntree = "ca" | "autre";
 export type ModeMontants = "saisie" | "croissance";
 export type ModeCroissance = "composee" | "base_fixe";
+// Début de l'impact d'une ligne calculée : meme_periode = immédiat ; annee_suivante = à partir de
+// l'année suivante ; recurrent = à partir de l'année suivante, montant cumulé d'année en année.
 export type Decalage = "meme_periode" | "annee_suivante" | "recurrent";
+// Répartition mensuelle d'une ligne calculée. null = ligne enregistrée avant ce choix : calcul
+// d'origine conservé tel quel (immédiat : variable ; décalée : sa répartition propre, depuis sa date
+// de début). Jamais convertie en silence.
+export type Repartition = "variable" | "lissee";
+// Étage P&L d'une dépense : la nomenclature de Novanta (lib/futurPnl.ts::GROUPES_ETAGE, mêmes clés
+// que Passé). null = « À classer ».
+export type EtageLongTerme = GroupeEtage;
 
 export interface Croissance {
   anneeReference: number;
@@ -74,7 +86,9 @@ export interface LigneStrategique {
   sources: SelectionSources | null; // calcule
   taux: number | null; // calcule : coefficient en %
   decalage: Decalage; // calcule
+  repartition: Repartition | null; // calcule
   montantInitial: number | null; // calcule récurrent : récurrent déjà existant la première année
+  etage: EtageLongTerme | null; // sorties : étage P&L ; null = À classer
 }
 
 export interface EmpruntStrategique {
@@ -322,7 +336,49 @@ export function estLigneCa(ligne: LigneStrategique): boolean {
 
 /** La ligne a-t-elle une répartition mensuelle propre (montants annuels répartis par mois) ? */
 export function aRepartition(ligne: LigneStrategique): boolean {
-  return ligne.mode === "annuel" || (ligne.mode === "calcule" && ligne.decalage !== "meme_periode");
+  return ligne.mode === "annuel" || (ligne.mode === "calcule" && ligne.decalage !== "meme_periode" && ligne.repartition === null);
+}
+
+/** Somme des points d'une série sur une année civile (montant économique de l'année). */
+export function sommeAnnee(serie: Serie, annee: number): number {
+  const prefixe = String(annee);
+  return arrondirCentimes(serie.points.reduce((a, p) => (p.date.startsWith(prefixe) ? a + p.montant : a), 0));
+}
+
+/** Série décalée d'un an (même mois de l'année suivante ; le 29 février devient le 28). */
+function decalerUnAn(serie: Serie): Serie {
+  const annuel = new Map<number, number>();
+  for (const [annee, montant] of serie.annuel) annuel.set(annee + 1, montant);
+  const points = serie.points.map((pt) => {
+    const annee = Number(pt.date.slice(0, 4)) + 1;
+    const reste = pt.date.slice(4) === "-02-29" ? "-02-28" : pt.date.slice(4);
+    return { date: `${annee}${reste}`, montant: pt.montant, cumul: pt.cumul };
+  });
+  return { annuel, points };
+}
+
+/**
+ * Répartition lissée : chaque montant annuel à parts égales sur ses mois (premier → dernier mois de
+ * l'année), arrondi sur le cumul (la somme de l'année est exacte). Le jour du mois est l'ancre.
+ */
+function serieLissee(annuels: Map<number, number>, mois: (annee: number) => { premier: number; dernier: number } | null, jour: number, fin: Date): Serie {
+  const annuel = new Map<number, number>();
+  const points: PointSerie[] = [];
+  for (const [annee, montantAnnuel] of [...annuels].sort((a, b) => a[0] - b[0])) {
+    const plage = mois(annee);
+    if (!plage || montantAnnuel === 0) continue;
+    annuel.set(annee, montantAnnuel);
+    const n = plage.dernier - plage.premier + 1;
+    let cumulArrondi = 0;
+    for (let k = 0; k < n; k++) {
+      const date = new Date(annee, plage.premier + k, jour);
+      if (date > fin) break;
+      const nouveau = arrondirCentimes((montantAnnuel * (k + 1)) / n);
+      points.push({ date: toISODate(date), montant: arrondirCentimes(nouveau - cumulArrondi), cumul: (k + 1) / n });
+      cumulArrondi = nouveau;
+    }
+  }
+  return { annuel, points };
 }
 
 /** Apports des scénarios actifs à l'Activité actuelle (passe consolidée). */
@@ -462,6 +518,97 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     return { serie: combinerSeries(parts), caActivite: null };
   };
 
+  // Attribution d'une variation de CA de scénario aux lignes de CA de l'Activité actuelle qu'elle
+  // touche, ligne par ligne, au prorata exact de leurs montants (B = x × A est linéaire, mois par
+  // mois). Seulement pour une variation immédiate et variable : sinon, rien n'est attribué.
+  const attribuer = (ligne: LigneStrategique, resultat: Serie, caActivite: string[] | "total" | null): Serie => {
+    if (!(modele.type === "scenario" && estLigneCa(ligne) && caActivite && reference && typeof ligne.taux === "number")) return resultat;
+    const ids = caActivite === "total" ? reference.modele.lignes.filter(estLigneCa).map((l) => l.id) : caActivite;
+    const parts: { serie: Serie; coef: number }[] = [];
+    for (const id of ids) {
+      const s = reference.propres.get(id);
+      if (!s) continue;
+      const part = appliquerTaux(s, ligne.taux);
+      attributions.set(id, [...(attributions.get(id) ?? []), part]);
+      parts.push({ serie: part, coef: 1 });
+    }
+    const attribue = combinerSeries(parts);
+    attribueParLigne.set(ligne.id, attribue);
+    if (caActivite === "total") return attribue;
+    const reste = combinerSeries([{ serie: resultat, coef: 1 }, { serie: attribue, coef: -1 }]);
+    return combinerSeries([{ serie: attribue, coef: 1 }, { serie: reste, coef: 1 }]);
+  };
+
+  // Ligne calculée avec répartition explicite (variable ou lissée) × début (immédiat, année
+  // suivante, récurrent cumulé). Variable et lissée donnent le même montant annuel.
+  const calculeeRepartie = (ligne: LigneStrategique, source: Serie, caActivite: string[] | "total" | null): Serie => {
+    const taux = ligne.taux as number;
+    const coef = taux / 100;
+    const debut = estDateValide(ligne.dateDebut) ? parseDateISO(ligne.dateDebut) : null;
+    const finLigne = estDateValide(ligne.dateFin) ? parseDateISO(ligne.dateFin) : null;
+    const borner = (s: Serie): Serie => {
+      if (!debut && !finLigne) return s;
+      const debutIso = debut ? toISODate(new Date(debut.getFullYear(), debut.getMonth(), 1)) : "";
+      const finIso = finLigne ? toISODate(finLigne) : "9999";
+      const points = s.points.filter((p) => p.date >= debutIso && p.date <= finIso);
+      const annuel = new Map<number, number>();
+      for (const p of points) annuel.set(Number(p.date.slice(0, 4)), arrondirCentimes((annuel.get(Number(p.date.slice(0, 4))) ?? 0) + p.montant));
+      return { annuel, points };
+    };
+    const nonNuls = source.points.filter((p) => p.montant !== 0);
+    const jourAncre = debut ? debut.getDate() : nonNuls.length > 0 ? Math.min(28, Number(nonNuls[0].date.slice(8, 10))) : 1;
+
+    if (ligne.decalage === "meme_periode") {
+      if (ligne.repartition === "variable") return borner(attribuer(ligne, appliquerTaux(source, taux), caActivite));
+      // Lissée : même montant annuel que la variable, à parts égales sur les mois où la base existe
+      // (de son premier à son dernier mois non nul) — jamais avant son démarrage.
+      if (nonNuls.length === 0) return serieVide();
+      const premier = nonNuls[0].date.slice(0, 7);
+      const dernier = nonNuls[nonNuls.length - 1].date.slice(0, 7);
+      // Total annuel pris sur la série variable elle-même (arrondie mois par mois) : au centime près
+      // le même montant que la répartition variable.
+      const variable = appliquerTaux(source, taux);
+      const annuels = new Map<number, number>();
+      for (let annee = Number(premier.slice(0, 4)); annee <= Number(dernier.slice(0, 4)); annee++) {
+        annuels.set(annee, sommeAnnee(variable, annee));
+      }
+      const mois = (annee: number) => ({
+        premier: annee === Number(premier.slice(0, 4)) ? Number(premier.slice(5, 7)) - 1 : 0,
+        dernier: annee === Number(dernier.slice(0, 4)) ? Number(dernier.slice(5, 7)) - 1 : 11,
+      });
+      return borner(serieLissee(annuels, mois, jourAncre, finCalcul));
+    }
+
+    if (ligne.decalage === "annee_suivante" && ligne.repartition === "variable") {
+      // Même mois de l'année précédente : mars N = coefficient × base de mars N−1.
+      return borner(appliquerTaux(decalerUnAn(source), taux));
+    }
+
+    // Lissée, année suivante (simple ou récurrent cumulé) : douze mois de l'année N.
+    const anneesBase = [...new Set(source.points.map((p) => Number(p.date.slice(0, 4))))];
+    if (anneesBase.length === 0 && !(ligne.decalage === "recurrent" && nombreFini(ligne.montantInitial) !== 0)) return serieVide();
+    const premiereAnnee = debut ? debut.getFullYear() : Math.min(...anneesBase) + 1;
+    const annuels = new Map<number, number>();
+    let recurrent = nombreFini(ligne.montantInitial);
+    // Même total annuel que la répartition variable de l'année suivante (arrondie mois par mois).
+    const variable = appliquerTaux(source, taux);
+    for (let annee = premiereAnnee; annee <= anneeFin; annee++) {
+      const precedent = sommeAnnee(variable, annee - 1);
+      if (ligne.decalage === "annee_suivante") annuels.set(annee, precedent);
+      else {
+        recurrent += precedent;
+        annuels.set(annee, arrondirCentimes(recurrent));
+      }
+    }
+    const mois = (annee: number) => {
+      const premierMois = debut && annee === debut.getFullYear() ? debut.getMonth() : 0;
+      const dernierMois = finLigne && annee === finLigne.getFullYear() ? finLigne.getMonth() : 11;
+      if (finLigne && annee > finLigne.getFullYear()) return null;
+      return dernierMois >= premierMois ? { premier: premierMois, dernier: dernierMois } : null;
+    };
+    return serieLissee(annuels, mois, jourAncre, finCalcul);
+  };
+
   const calculerSerie = (ligne: LigneStrategique): Serie => {
     if (ligne.mode === "ponctuel") {
       if (!estDateValide(ligne.dateDebut) || typeof ligne.montant !== "number" || !Number.isFinite(ligne.montant)) return serieVide();
@@ -484,29 +631,8 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
       return serieVide();
     }
     const { serie: source, caActivite } = base(ligne, ligne.sources);
-    if (ligne.decalage === "meme_periode") {
-      const resultat = appliquerTaux(source, ligne.taux);
-      // Scénario : une variation de CA calculée sur des lignes de CA de l'Activité actuelle leur est
-      // attribuée, ligne par ligne, au prorata exact de leurs montants (B = x × A est linéaire). Le
-      // reste (base hors CA) n'est attribué à rien.
-      if (modele.type === "scenario" && estLigneCa(ligne) && caActivite && reference) {
-        const ids = caActivite === "total" ? reference.modele.lignes.filter(estLigneCa).map((l) => l.id) : caActivite;
-        const parts: { serie: Serie; coef: number }[] = [];
-        for (const id of ids) {
-          const s = reference.propres.get(id);
-          if (!s) continue;
-          const part = appliquerTaux(s, ligne.taux);
-          attributions.set(id, [...(attributions.get(id) ?? []), part]);
-          parts.push({ serie: part, coef: 1 });
-        }
-        const attribue = combinerSeries(parts);
-        attribueParLigne.set(ligne.id, attribue);
-        if (caActivite === "total") return attribue;
-        const reste = combinerSeries([{ serie: resultat, coef: 1 }, { serie: attribue, coef: -1 }]);
-        return combinerSeries([{ serie: attribue, coef: 1 }, { serie: reste, coef: 1 }]);
-      }
-      return resultat;
-    }
+    if (ligne.repartition !== null) return calculeeRepartie(ligne, source, caActivite);
+    if (ligne.decalage === "meme_periode") return attribuer(ligne, appliquerTaux(source, ligne.taux), caActivite);
     // Décalage d'une année : montants annuels calculés sur l'année précédente de la base, répartis
     // par mois comme une ligne annuelle.
     const poids = poidsDe(ligne);

@@ -2,18 +2,38 @@ import { parseDateISO } from "./dates";
 import { moisHorizon } from "./strategieConsolidation";
 import type { LigneStrategique, ModeleStrategique } from "./strategieMoteur";
 
-// Règles d'écran des scénarios stratégiques (libellés, valeurs par défaut des nouvelles saisies).
+// Règles d'écran du Long terme (libellés, valeurs par défaut des nouvelles saisies).
 // Aucun calcul de trésorerie ici : voir lib/strategieConsolidation.ts.
 
 export const HORIZON_SAISIE_MOIS = 60;
 
 export const LIBELLES_HORIZON: Record<number, string> = { 12: "1 an", 36: "3 ans", 60: "5 ans" };
 
-export const EXPLICATIONS_STATUT = {
-  planifie: "Les hypothèses du scénario sont ajoutées à la projection dès leur date de début.",
-  en_execution:
-    "Sur les 180 prochains jours, les données de Futur remplacent les hypothèses du scénario. Au-delà, les hypothèses long terme reprennent.",
-} as const;
+export const EXPLICATION_SCENARIO =
+  "Sur les 180 prochains jours, Futur représente toute la trésorerie : saisissez-y les flux opérationnels du projet. Au-delà, les hypothèses du scénario prennent le relais.";
+
+/**
+ * Phrase qui dit ce que fait réellement une ligne calculée (le cumul d'un récurrent n'est jamais
+ * implicite). `base` : libellé de la base de calcul, déjà formulé (« du CA total »…).
+ */
+export function explicationCalculee(ligne: LigneStrategique, base: string): string {
+  const taux = typeof ligne.taux === "number" && Number.isFinite(ligne.taux) ? ligne.taux : 0;
+  const coef = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(taux) / 100);
+  const pct = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 }).format(taux);
+  const lissee = ligne.repartition === "lissee";
+  if (ligne.decalage === "recurrent") {
+    const objet = ligne.direction === "entree" ? "de revenu récurrent annuel" : "de dépense récurrente annuelle";
+    return `Chaque euro ${base} génère ${coef} € ${objet} à partir de l'année suivante, qui s'ajoute d'année en année (récurrent acquis), réparti à parts égales sur les mois.`;
+  }
+  if (ligne.decalage === "annee_suivante") {
+    return lissee
+      ? `Chaque année : ${pct} % ${base} de l'année précédente, à parts égales sur les douze mois.`
+      : `Chaque mois : ${pct} % ${base} du même mois de l'année précédente.`;
+  }
+  return lissee
+    ? `Chaque année : ${pct} % ${base} de l'année, à parts égales sur les mois où la base existe.`
+    : `Chaque mois : ${pct} % ${base} du même mois.`;
+}
 
 export const AVERTISSEMENT_ACTIVITE = "Projection long terme incomplète — renseignez l'Activité actuelle.";
 
@@ -63,7 +83,9 @@ export function nouvelleLigne(direction: LigneStrategique["direction"], dateDepa
     sources: null,
     taux: null,
     decalage: "meme_periode",
+    repartition: null,
     montantInitial: null,
+    etage: null,
   };
 }
 
@@ -73,7 +95,9 @@ export function nouveauModele(type: ModeleStrategique["type"], position: number)
     type,
     nom: type === "activite" ? "Activité actuelle" : "",
     actif: true,
-    statut: "planifie",
+    // Sans effet depuis l'itération 3 (tous les scénarios suivent la même règle) ; l'Activité
+    // actuelle garde la valeur historique attendue par la base.
+    statut: type === "activite" ? "planifie" : "en_execution",
     lignes: [],
     emprunts: [],
     bfr: null,

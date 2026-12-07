@@ -1,5 +1,6 @@
 import { estDateValide, parseDateISO } from "./dates";
 import { NOMBRE_MOIS, totalDansTolerance, totalPonderations } from "./saisonnalite";
+import { estGroupeEtage } from "./futurPnl";
 import { aRepartition, cycleDependances, montantsCroissance } from "./strategieMoteur";
 import type { BfrStrategique, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
 
@@ -31,6 +32,13 @@ export function dateAncrageValide(date: unknown): date is string {
 
 const DECALAGES = { same_period: "meme_periode", next_year: "annee_suivante", recurring: "recurrent" } as const;
 const DECALAGES_BASE = { meme_periode: "same_period", annee_suivante: "next_year", recurrent: "recurring" } as const;
+const REPARTITIONS = { variable: "variable", smoothed: "lissee" } as const;
+const REPARTITIONS_BASE = { variable: "variable", lissee: "smoothed" } as const;
+
+/** Ligne calculée décalée (année suivante, récurrent) : elle garde une date de début (première année). */
+function estDecalee(l: Pick<LigneStrategique, "mode" | "decalage">): boolean {
+  return l.mode === "calcule" && l.decalage !== "meme_periode";
+}
 
 function versSelection(v: unknown): SelectionSources | null {
   if (!v || typeof v !== "object") return null;
@@ -85,7 +93,8 @@ export function versLigne(row: Row): LigneStrategique | null {
   }
   const ponderations = Array.isArray(row.weights) ? (row.weights as unknown[]).map((p) => nombre(p) ?? 0) : null;
   const decalage = DECALAGES[row.lag as keyof typeof DECALAGES] ?? "meme_periode";
-  const reparti = mode === "annuel" || (mode === "calcule" && decalage !== "meme_periode");
+  const repartition = mode === "calcule" ? REPARTITIONS[row.spread as keyof typeof REPARTITIONS] ?? null : null;
+  const reparti = mode === "annuel" || (mode === "calcule" && decalage !== "meme_periode" && repartition === null);
   const ancienneSource = texte(row.source_line_id);
   const croissance = versCroissance(row.growth);
   return {
@@ -105,7 +114,9 @@ export function versLigne(row: Row): LigneStrategique | null {
     sources: mode === "calcule" ? versSelection(row.sources) ?? (ancienneSource ? selectionLigne(ancienneSource) : null) : null,
     taux: nombre(row.rate),
     decalage: mode === "calcule" ? decalage : "meme_periode",
+    repartition,
     montantInitial: mode === "calcule" && decalage === "recurrent" ? nombre(row.initial_amount) : null,
+    etage: direction === "sortie" && estGroupeEtage(row.pnl_stage) ? row.pnl_stage : null,
   };
 }
 
@@ -161,8 +172,8 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
         label: l.libelle.trim(),
         mode: l.mode === "annuel" ? "annual" : l.mode === "calcule" ? "calculated" : "one_off",
         nature: l.direction === "entree" ? (l.nature === "autre" ? "other" : "revenue") : null,
-        start_date: reparti || l.mode === "ponctuel" ? l.dateDebut : null,
-        end_date: reparti ? l.dateFin : null,
+        start_date: reparti || estDecalee(l) || l.mode === "ponctuel" ? l.dateDebut : null,
+        end_date: reparti || estDecalee(l) ? l.dateFin : null,
         amount_mode: croissance ? "growth" : "manual",
         // Croissance : les montants calculés sont aussi conservés (lisibles sans le moteur).
         annual_amounts: l.mode === "annuel" ? (croissance ? montantsCroissance(croissance, Math.min(anneeFinSaisie, croissance.anneeReference + 10)) : l.montantsAnnuels ?? {}) : null,
@@ -176,7 +187,9 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
         sources: l.mode === "calcule" && l.sources ? versSelectionBase(l.sources) : null,
         rate: l.mode === "calcule" ? l.taux : null,
         lag: l.mode === "calcule" ? DECALAGES_BASE[l.decalage] : "same_period",
+        spread: l.mode === "calcule" && l.repartition ? REPARTITIONS_BASE[l.repartition] : null,
         initial_amount: l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial ?? 0 : null,
+        pnl_stage: l.direction === "sortie" ? l.etage : null,
         position,
       };
     }),
@@ -285,11 +298,19 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
     if (l.direction !== "entree" && l.direction !== "sortie") return { ok: false, erreur: `${nom} : sens invalide.` };
     const nature = l.direction === "entree" ? (l.nature === "autre" ? "autre" : "ca") : null;
     const decalage = l.mode === "calcule" ? l.decalage ?? "meme_periode" : "meme_periode";
-    if (!["meme_periode", "annee_suivante", "recurrent"].includes(decalage)) return { ok: false, erreur: `${nom} : décalage invalide.` };
+    if (!["meme_periode", "annee_suivante", "recurrent"].includes(decalage)) return { ok: false, erreur: `${nom} : début de l'impact invalide.` };
+    const repartition = l.mode === "calcule" ? l.repartition ?? null : null;
+    if (repartition !== null && repartition !== "variable" && repartition !== "lissee") return { ok: false, erreur: `${nom} : répartition invalide.` };
+    // Un récurrent acquis est un niveau annuel : il se répartit à parts égales, jamais au rythme d'une base.
+    if (decalage === "recurrent" && repartition === "variable") return { ok: false, erreur: `${nom} : un récurrent cumulé est toujours lissé.` };
+    const etage = l.direction === "sortie" ? l.etage ?? null : null;
+    if (etage !== null && !estGroupeEtage(etage)) return { ok: false, erreur: `${nom} : étage P&L invalide.` };
     const ligne: LigneStrategique = {
       ...l,
       nature,
       decalage,
+      repartition,
+      etage,
       modeMontants: l.mode === "annuel" && l.modeMontants === "croissance" ? "croissance" : "saisie",
       croissance: l.mode === "annuel" ? l.croissance ?? null : null,
       repartitionRef: l.repartitionRef ?? null,
@@ -329,6 +350,18 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
       ligne.sources = sel.valeur;
       if (!fini(ligne.taux) || Math.abs(ligne.taux) > 1000 || (!signe && ligne.taux < 0)) return { ok: false, erreur: `${nom} : coefficient invalide.` };
       if (decalage === "recurrent" && ligne.montantInitial !== null && !montantValide(ligne.montantInitial, signe)) return { ok: false, erreur: `${nom} : récurrent initial invalide.` };
+      if (repartition !== null) {
+        // Nouvelle répartition (variable / lissée) : ni poids propres ni référence.
+        ligne.ponderations = null;
+        ligne.repartitionRef = null;
+        if (decalage === "meme_periode") {
+          ligne.dateDebut = null;
+          ligne.dateFin = null;
+        } else {
+          if (!dateAncrageValide(ligne.dateDebut)) return { ok: false, erreur: `${nom} : première année invalide.` };
+          if (ligne.dateFin !== null && (!estDateValide(ligne.dateFin) || ligne.dateFin < ligne.dateDebut)) return { ok: false, erreur: `${nom} : date de fin invalide.` };
+        }
+      }
     } else if (ligne.mode === "ponctuel") {
       if (!estDateValide(ligne.dateDebut)) return { ok: false, erreur: `${nom} : date obligatoire.` };
       if (!montantValide(ligne.montant, signe)) return { ok: false, erreur: signe ? `${nom} : montant invalide.` : `${nom} : montant invalide (positif dans l'Activité actuelle ; une baisse se simule dans un scénario).` };
@@ -385,25 +418,16 @@ export function referencesActiviteRompues(activite: ModeleStrategique, modeles: 
   return null;
 }
 
+// Seul l'état actif / inactif se bascule : la distinction Planifié / En exécution n'existe plus.
 export interface BasculeScenario {
-  actif?: boolean;
-  statut?: "planifie" | "en_execution";
+  actif: boolean;
 }
 
 export function validerBascule(corps: unknown): { ok: true; valeur: BasculeScenario } | { ok: false; erreur: string } {
   if (!corps || typeof corps !== "object") return { ok: false, erreur: "Requête invalide." };
   const c = corps as Record<string, unknown>;
-  const valeur: BasculeScenario = {};
-  if (c.actif !== undefined) {
-    if (typeof c.actif !== "boolean") return { ok: false, erreur: "État actif invalide." };
-    valeur.actif = c.actif;
-  }
-  if (c.statut !== undefined) {
-    if (c.statut !== "planifie" && c.statut !== "en_execution") return { ok: false, erreur: "Statut invalide." };
-    valeur.statut = c.statut;
-  }
-  if (valeur.actif === undefined && valeur.statut === undefined) return { ok: false, erreur: "Rien à modifier." };
-  return { ok: true, valeur };
+  if (typeof c.actif !== "boolean") return { ok: false, erreur: "État actif invalide." };
+  return { ok: true, valeur: { actif: c.actif } };
 }
 
 export function estUuid(v: unknown): v is string {

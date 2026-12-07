@@ -6839,3 +6839,42 @@ button.passe-cible--lien:focus-visible,
 .strategie-garde__boutons .btn-add {
   margin-top: 0;
 }
+
+/* Long terme — itération 3 : P&L annuel, vue Évolution, étage « À classer » */
+.strategie-evolution {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+.strategie-pnl {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.strategie-pnl__solde th,
+.strategie-pnl__solde td {
+  font-weight: 600;
+  border-top: 1px solid var(--couleur-filet);
+}
+.strategie-pnl__ratio th,
+.strategie-pnl__ratio td {
+  font-size: 0.8em;
+  color: var(--couleur-texte-secondaire);
+  font-weight: 400;
+}
+.strategie-pnl__incomplet {
+  color: var(--couleur-accent-fonce);
+}
+.strategie-pnl__hors th[scope="rowgroup"] {
+  text-align: left;
+  padding-top: 14px;
+  font-size: 0.8em;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-etage--a-classer {
+  color: var(--couleur-texte-secondaire);
+  font-style: italic;
+}

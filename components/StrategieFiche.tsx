@@ -3,24 +3,27 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import DateField from "@/components/DateField";
 import StrategieCourbe from "@/components/StrategieCourbe";
+import StrategiePnl from "@/components/StrategiePnl";
 import StrategieSources, { FormeSelection, formeDe } from "@/components/StrategieSources";
 import { useGardeModifications } from "@/components/StrategieGarde";
 import { formatMontant } from "@/lib/format";
 import { repartitionUniforme, totalPonderations } from "@/lib/saisonnalite";
 import { analyserScenario, FluxDate, projectionStrategique, RubriqueImpact } from "@/lib/strategieConsolidation";
 import { validerModele } from "@/lib/strategieApi";
+import { ecartPnl, pnlLongTerme } from "@/lib/strategiePnl";
+import { GROUPES_ETAGE, LIBELLE_A_CLASSER } from "@/lib/futurPnl";
 import {
   aRepartition,
   croissanceDepuisSaisie,
-  Decalage,
   DirectionLigne,
+  EtageLongTerme,
   EmpruntStrategique,
   LigneStrategique,
   ModeleStrategique,
   ModeLigne,
   montantsCroissance,
 } from "@/lib/strategieMoteur";
-import { anneesSaisie, AVERTISSEMENT_ACTIVITE, EXPLICATIONS_STATUT, libelleMois, nouvelEmprunt, nouvelleLigne } from "@/lib/strategieEcran";
+import { anneesSaisie, AVERTISSEMENT_ACTIVITE, EXPLICATION_SCENARIO, explicationCalculee, libelleMois, nouvelEmprunt, nouvelleLigne } from "@/lib/strategieEcran";
 
 interface StrategieFicheProps {
   accessToken: string | null;
@@ -86,6 +89,12 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     () => (estScenario ? null : projectionStrategique({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles: modelesCalcul })),
     [estScenario, soldeInitial, dateDepart, horizon, fluxTactiques, modelesCalcul]
   );
+  // P&L avec / sans ce scénario, en années entières (hypothèses économiques, sans frontière).
+  const pnlEcart = useMemo(() => {
+    if (!analyse) return null;
+    const annees = [...new Set(analyse.avec.mois.map((m) => Number(m.cle.slice(0, 4))))];
+    return ecartPnl(pnlLongTerme(analyse.avec.entreprise, annees), pnlLongTerme(analyse.sans.entreprise, annees));
+  }, [analyse]);
   const anomalies = (analyse?.avec.anomalies ?? projectionActivite?.anomalies ?? []).filter((a) => a.modeleId === modele.id);
 
   const sauvegarder = async (): Promise<boolean> => {
@@ -205,6 +214,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
       sources: mode === "calcule" ? ligne.sources : null,
       taux: mode === "calcule" ? ligne.taux ?? 0 : null,
       decalage: "meme_periode",
+      repartition: mode === "calcule" ? "variable" : null,
       montantInitial: null,
     });
   };
@@ -407,8 +417,50 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     );
   };
 
+  // Ligne calculée : deux paramètres indépendants (répartition, début de l'impact) et, en année
+  // suivante, le récurrent cumulé, toujours explicite. Une ligne enregistrée avant ce choix garde son
+  // calcul d'origine tant que l'utilisateur ne choisit pas une répartition.
+  const majCalcul = (ligne: LigneStrategique, choix: { repartition?: "variable" | "lissee"; debut?: "immediat" | "annee_suivante"; cumul?: boolean }) => {
+    const debut = choix.debut ?? (ligne.decalage === "meme_periode" ? "immediat" : "annee_suivante");
+    const cumul = debut === "annee_suivante" && (choix.cumul ?? ligne.decalage === "recurrent");
+    const decalage = debut === "immediat" ? "meme_periode" : cumul ? "recurrent" : "annee_suivante";
+    const repartition = cumul ? "lissee" : choix.repartition ?? ligne.repartition ?? (ligne.decalage === "meme_periode" ? "variable" : "lissee");
+    const anneeDefaut = `${dateDepart.slice(0, 4)}-01-01`;
+    majLigne(ligne.id, {
+      decalage,
+      repartition,
+      dateDebut: decalage === "meme_periode" ? null : ligne.repartition !== null && ligne.dateDebut ? ligne.dateDebut : anneeDefaut,
+      dateFin: decalage === "meme_periode" ? null : ligne.dateFin,
+      ponderations: null,
+      repartitionRef: null,
+      montantInitial: decalage === "recurrent" ? ligne.montantInitial ?? 0 : null,
+    });
+  };
+
+  const libelleBase = (ligne: LigneStrategique): string => {
+    const sel = ligne.sources;
+    if (!sel) return "de la base";
+    if (sel.type === "ca_total") return sel.perimetre === "activite" ? "du CA total de référence" : "du CA total";
+    const lignes = sel.perimetre === "activite" ? activite?.lignes ?? [] : modele.lignes;
+    if (sel.ids.length === 1) return `de « ${libelleLigne(lignes.find((l) => l.id === sel.ids[0]) ?? ligne)} »`;
+    return "des lignes de base";
+  };
+
   const editeurCalcule = (ligne: LigneStrategique) => {
     const forme = formes[ligne.id] ?? formeDe(ligne.sources);
+    const ancienne = ligne.repartition === null && ligne.decalage !== "meme_periode";
+    const repartition = ligne.repartition ?? (ligne.decalage === "meme_periode" ? "variable" : null);
+    const debut = ligne.decalage === "meme_periode" ? "immediat" : "annee_suivante";
+    const cumul = ligne.decalage === "recurrent";
+    const choix = <T extends string>(groupe: string, valeur: T | null, options: readonly (readonly [T, string, boolean?])[], changer: (v: T) => void) => (
+      <div className="selecteur" role="radiogroup" aria-label={groupe}>
+        {options.map(([cle, texte, desactive]) => (
+          <button key={cle} type="button" role="radio" aria-checked={valeur === cle} disabled={desactive} className={`btn-secondaire${valeur === cle ? " btn-module--actif" : ""}`} onClick={() => changer(cle)}>
+            {texte}
+          </button>
+        ))}
+      </div>
+    );
     return (
       <>
         <StrategieSources
@@ -426,42 +478,71 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             <span>Coefficient (%)</span>
             <input type="number" min={estScenario ? undefined : 0} step={0.5} value={ligne.taux ?? ""} onChange={(e) => majLigne(ligne.id, { taux: nombreSaisi(e.target.value) })} />
           </label>
-          <label className="strategie-champ">
-            <span>Période</span>
-            <select
-              value={ligne.decalage}
-              onChange={(e) => {
-                const decalage = e.target.value as Decalage;
-                majLigne(ligne.id, {
-                  decalage,
-                  dateDebut: decalage === "meme_periode" ? null : ligne.dateDebut ?? nouvelleLigne(ligne.direction, dateDepart).dateDebut,
-                  dateFin: decalage === "meme_periode" ? null : ligne.dateFin,
-                  ponderations: decalage === "meme_periode" ? null : ligne.ponderations,
-                  repartitionRef: decalage === "meme_periode" ? null : ligne.repartitionRef,
-                  montantInitial: decalage === "recurrent" ? ligne.montantInitial ?? 0 : null,
-                });
-              }}
-            >
-              <option value="meme_periode">Même période (mois par mois)</option>
-              <option value="annee_suivante">Année suivante uniquement</option>
-              <option value="recurrent">Récurrent cumulé dès l&apos;année suivante</option>
-            </select>
-          </label>
-          {ligne.decalage === "recurrent" && (
-            <label className="strategie-champ">
-              <span>Récurrent initial (€/an)</span>
-              <input type="number" min={estScenario ? undefined : 0} step={1000} value={ligne.montantInitial ?? ""} onChange={(e) => majLigne(ligne.id, { montantInitial: nombreSaisi(e.target.value) })} />
-            </label>
-          )}
+          <div className="strategie-champ">
+            <span>Répartition</span>
+            {choix(
+              "Répartition",
+              repartition,
+              [
+                ["variable", "Variable", cumul],
+                ["lissee", "Lissée"],
+              ] as const,
+              (v) => majCalcul(ligne, { repartition: v })
+            )}
+          </div>
+          <div className="strategie-champ">
+            <span>Début de l&apos;impact</span>
+            {choix(
+              "Début de l'impact",
+              debut,
+              [
+                ["immediat", "Immédiat"],
+                ["annee_suivante", "À partir de l'année suivante"],
+              ] as const,
+              (v) => majCalcul(ligne, { debut: v })
+            )}
+          </div>
         </div>
+        {debut === "annee_suivante" && (
+          <div className="strategie-ligne__options">
+            <label className="strategie-sources__case">
+              <input type="checkbox" checked={cumul} onChange={(e) => majCalcul(ligne, { cumul: e.target.checked })} />
+              Le montant s&apos;ajoute chaque année (récurrent acquis)
+            </label>
+            {cumul && (
+              <>
+                <label className="strategie-champ">
+                  <span>Récurrent déjà acquis (€/an)</span>
+                  <input type="number" min={estScenario ? undefined : 0} step={1000} value={ligne.montantInitial ?? ""} onChange={(e) => majLigne(ligne.id, { montantInitial: nombreSaisi(e.target.value) })} />
+                </label>
+                <label className="strategie-champ">
+                  <span>À partir de</span>
+                  <select value={ligne.dateDebut?.slice(0, 4) ?? ""} onChange={(e) => majLigne(ligne.id, { dateDebut: `${e.target.value}-01-01` })}>
+                    {annees.map((a) => (
+                      <option key={a} value={a}>
+                        {a}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+          </div>
+        )}
+        {ancienne ? (
+          <>
+            <p className="fiabilite-note">
+              Ligne enregistrée avec l&apos;ancien paramétrage : son calcul est conservé tel quel (répartition propre, à partir du {ligne.dateDebut ?? "—"}). Choisissez
+              « Variable » ou « Lissée » pour passer au nouveau calcul.
+            </p>
+            {editeurRepartition(ligne)}
+          </>
+        ) : (
+          <p className="fiabilite-note">{explicationCalculee({ ...ligne, repartition }, libelleBase(ligne))}</p>
+        )}
         {ligne.decalage === "meme_periode" && estScenario && ligne.sources?.perimetre === "activite" && ligne.direction === "entree" && (
           <p className="fiabilite-note">Variation du CA de référence : +10 % ajoute 10 % de la base, −20 % la retire. Le CA consolidé vaut référence + variation.</p>
         )}
-        {ligne.decalage === "annee_suivante" && <p className="fiabilite-note">Montant de l&apos;année N = coefficient × base de l&apos;année N−1.</p>}
-        {ligne.decalage === "recurrent" && (
-          <p className="fiabilite-note">Récurrent de l&apos;année N = récurrent de N−1 + coefficient × base de N−1 (la base représente les nouvelles ventes de l&apos;année).</p>
-        )}
-        {ligne.decalage !== "meme_periode" && editeurRepartition(ligne)}
       </>
     );
   };
@@ -490,6 +571,21 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           <option value="calcule">Calculée (base × %)</option>
           <option value="ponctuel">Ponctuelle</option>
         </select>
+        {ligne.direction === "sortie" && (
+          <select
+            value={ligne.etage ?? ""}
+            aria-label="Étage P&L"
+            className={ligne.etage ? undefined : "strategie-etage--a-classer"}
+            onChange={(e) => majLigne(ligne.id, { etage: (e.target.value || null) as EtageLongTerme | null })}
+          >
+            <option value="">{LIBELLE_A_CLASSER}</option>
+            {GROUPES_ETAGE.map((g) => (
+              <option key={g.cle} value={g.cle}>
+                {g.libelle}
+              </option>
+            ))}
+          </select>
+        )}
         <button type="button" className="btn-remove" onClick={() => supprimerLigne(ligne)} aria-label={`Supprimer ${ligne.libelle || "la ligne"}`}>
           ×
         </button>
@@ -609,24 +705,10 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           <>
             <div className="strategie-ligne__options">
               <label className="strategie-scenario__coche">
-                <input type="checkbox" checked={modele.actif} onChange={(e) => setModele((m) => ({ ...m, actif: e.target.checked }))} /> Inclus dans la projection
+                <input type="checkbox" checked={modele.actif} onChange={(e) => setModele((m) => ({ ...m, actif: e.target.checked }))} /> Actif (inclus dans la projection Long terme)
               </label>
-              <div className="selecteur" role="radiogroup" aria-label="Statut du scénario">
-                {(["planifie", "en_execution"] as const).map((statut) => (
-                  <button
-                    key={statut}
-                    type="button"
-                    role="radio"
-                    aria-checked={modele.statut === statut}
-                    className={`btn-secondaire${modele.statut === statut ? " btn-module--actif" : ""}`}
-                    onClick={() => setModele((m) => ({ ...m, statut }))}
-                  >
-                    {statut === "planifie" ? "Planifié" : "En exécution"}
-                  </button>
-                ))}
-              </div>
             </div>
-            <p className="fiabilite-note">{EXPLICATIONS_STATUT[modele.statut]}</p>
+            <p className="fiabilite-note">{EXPLICATION_SCENARIO}</p>
           </>
         ) : (
           <p className="fiabilite-note">
@@ -764,7 +846,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         <section className="strategie-bloc" aria-label="Résultats du scénario">
           <h4>Résultats du scénario</h4>
           <p className="fiabilite-note">
-            Comparaison avec l&apos;entreprise sans ce scénario (Activité actuelle et autres scénarios actifs inclus), sur le modèle complet du scénario.
+            Comparaison avec l&apos;entreprise sans ce scénario (Activité actuelle et autres scénarios actifs inclus), même règle que la projection : Futur fait foi jusqu&apos;à J+180, le scénario compte au-delà.
           </p>
           <div className="strategie-kpis">
             {kpi("Besoin cash maximal du projet", formatMontant(analyse.kpis.besoinCashMax), analyse.kpis.besoinCashMax < 0)}
@@ -810,8 +892,15 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           </div>
           <p className="fiabilite-note">
             « Impact sur les charges existantes » et « Variation de BFR » incluent les effets induits automatiquement sur l&apos;Activité actuelle (charges et BFR calculés
-            sur le CA) : ne les ressaisissez pas en charges spécifiques. Ils sont comptés dès le démarrage du scénario, sur la même période que son CA.
+            sur le CA) : ne les ressaisissez pas en charges spécifiques. Comme toute la trésorerie Long terme, ils comptent au-delà de 180 jours.
           </p>
+
+          {pnlEcart && (
+            <>
+              <h4>P&amp;L : écart avec / sans ce scénario</h4>
+              <StrategiePnl pnl={pnlEcart} ecart />
+            </>
+          )}
 
           <StrategieCourbe
             series={[

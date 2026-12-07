@@ -31,11 +31,9 @@ export async function enregistrerModele(supabase: SupabaseClient, companyId: str
   if (error) throw error;
 }
 
-/** Coche / décoche un scénario, ou change son statut. Jamais l'Activité actuelle. */
+/** Coche / décoche un scénario. Jamais l'Activité actuelle. */
 export async function basculerScenario(supabase: SupabaseClient, companyId: string, id: string, bascule: BasculeScenario): Promise<boolean> {
-  const maj: Record<string, unknown> = { updated_at: new Date().toISOString() };
-  if (bascule.actif !== undefined) maj.active = bascule.actif;
-  if (bascule.statut !== undefined) maj.status = bascule.statut === "en_execution" ? "executing" : "planned";
+  const maj: Record<string, unknown> = { updated_at: new Date().toISOString(), active: bascule.actif };
   const { data, error } = await supabase.from("strategic_models").update(maj).eq("company_id", companyId).eq("id", id).eq("kind", "project").select("id");
   if (error) throw error;
   return (data ?? []).length > 0;

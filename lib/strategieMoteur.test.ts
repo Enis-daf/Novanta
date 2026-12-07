@@ -5,7 +5,6 @@ import {
   analyserScenario,
   dateFrontiere,
   fluxModelesRetenus,
-  fluxScenariosCockpit,
   moisHorizon,
   projectionStrategique,
   sourceRetenue,
@@ -18,7 +17,7 @@ function annuelle(id: string, direction: "entree" | "sortie", montants: Record<s
   return {
     id, direction, libelle: id, mode: "annuel", nature: direction === "entree" ? "ca" : null, dateDebut: "2027-01-10", dateFin: null,
     modeMontants: "saisie", montantsAnnuels: montants, croissance: null, ponderations: null, repartitionRef: null, montant: null,
-    sources: null, taux: null, decalage: "meme_periode", montantInitial: null, ...extra,
+    sources: null, taux: null, decalage: "meme_periode", repartition: null, montantInitial: null, etage: null, ...extra,
   };
 }
 
@@ -152,12 +151,11 @@ describe("matrice canonique", () => {
   test("chaque case de la matrice", () => {
     assert.equal(sourceRetenue({ type: "activite" }, "tactique"), "tactique");
     assert.equal(sourceRetenue({ type: "activite" }, "strategique"), "modele");
-    assert.equal(sourceRetenue({ type: "scenario", actif: true, statut: "planifie" }, "tactique"), "modele");
-    assert.equal(sourceRetenue({ type: "scenario", actif: true, statut: "planifie" }, "strategique"), "modele");
-    assert.equal(sourceRetenue({ type: "scenario", actif: true, statut: "en_execution" }, "tactique"), "tactique");
-    assert.equal(sourceRetenue({ type: "scenario", actif: true, statut: "en_execution" }, "strategique"), "modele");
-    assert.equal(sourceRetenue({ type: "scenario", actif: false, statut: "planifie" }, "tactique"), "aucune");
-    assert.equal(sourceRetenue({ type: "scenario", actif: false, statut: "en_execution" }, "strategique"), "aucune");
+    // Itération 3 : plus de Planifié / En exécution — tout scénario actif suit la même règle.
+    assert.equal(sourceRetenue({ type: "scenario", actif: true }, "tactique"), "tactique");
+    assert.equal(sourceRetenue({ type: "scenario", actif: true }, "strategique"), "modele");
+    assert.equal(sourceRetenue({ type: "scenario", actif: false }, "tactique"), "aucune");
+    assert.equal(sourceRetenue({ type: "scenario", actif: false }, "strategique"), "aucune");
   });
 });
 
@@ -168,7 +166,8 @@ describe("F / G / H. scénarios actifs et inactifs", () => {
   const A = modele("A", { lignes: [fluxMensuel("a", 1000)] });
   const B = modele("B", { lignes: [fluxMensuel("b", 2000)] });
   const C = modele("C", { actif: false, lignes: [fluxMensuel("c", 4000)] });
-  const base = { soldeInitial: 100_000, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [] };
+  // Départ 2026-07-01 (frontière 2026-12-28) : les flux de 2027 sont tous au-delà de J+180.
+  const base = { soldeInitial: 100_000, dateDepart: "2026-07-01", horizonMois: 18, fluxTactiques: [] };
 
   test("F. scénario inactif → impact consolidé nul", () => {
     const sans = projectionStrategique({ ...base, modeles: [] });
@@ -193,7 +192,7 @@ describe("F / G / H. scénarios actifs et inactifs", () => {
     assert.equal(analyse.kpis.moisBesoinMax, "2027-12");
   });
 
-  test("I. fiche d'un scénario inactif : « avec » le compte quand même sur son modèle complet", () => {
+  test("I. fiche d'un scénario inactif : « avec » le compte comme s'il était actif", () => {
     const analyse = analyserScenario({ ...base, modeles: [A, B, C] }, "C");
     assert.equal(analyse.kpis.cashCumule, -48_000);
   });
@@ -233,28 +232,18 @@ describe("L. coordination tactique / stratégique (frontière J+180)", () => {
     assert.equal(p.kpis.tresorerieFin, -8_000 - 6 * 10_000);
   });
 
-  test("scénario Planifié : son modèle compte dès J0, y compris dans la fenêtre tactique", () => {
+  test("scénario actif (ancien Planifié compris) : neutralisé jusqu'à J+180, son modèle reprend ensuite", () => {
+    for (const statut of ["planifie", "en_execution"] as const) {
+      const s = modele("s", { statut, lignes: [fluxMensuel("x", 1_000)] });
+      const retenus = fluxModelesRetenus([s], DEPART, "2027-12-31");
+      assert.ok(retenus.every((f) => f.date > "2027-06-30"));
+      assert.equal(somme(retenus), -6_000);
+    }
+  });
+
+  test("ponctuel d'un scénario avant J+180 : jamais ajouté (Futur fait foi)", () => {
     const s = modele("s", { lignes: [{ ...fluxMensuel("x", 0), mode: "ponctuel", dateDebut: "2027-03-01", montant: 100_000, montantsAnnuels: null }] });
-    assert.equal(somme(fluxModelesRetenus([s], DEPART, "2027-12-31")), -100_000);
-    assert.equal(somme(fluxScenariosCockpit([s], DEPART, 180)), -100_000);
-  });
-
-  test("scénario En exécution : neutralisé jusqu'à J+180, son modèle reprend ensuite", () => {
-    const s = modele("s", { statut: "en_execution", lignes: [fluxMensuel("x", 1_000)] });
-    const retenus = fluxModelesRetenus([s], DEPART, "2027-12-31");
-    assert.ok(retenus.every((f) => f.date > "2027-06-30"));
-    assert.equal(somme(retenus), -6_000);
-    assert.equal(fluxScenariosCockpit([s], DEPART, 180).length, 0);
-  });
-
-  test("cockpit tactique : jamais de flux de l'Activité actuelle (Futur fait foi)", () => {
-    assert.equal(fluxScenariosCockpit([activite], DEPART, 180).length, 0);
-  });
-
-  test("cockpit 90 jours : seuls les flux planifiés de la fenêtre", () => {
-    const s = modele("s", { lignes: [fluxMensuel("x", 1_000)] });
-    assert.ok(fluxScenariosCockpit([s], DEPART, 90).every((f) => f.date <= "2027-04-01"));
-    assert.equal(fluxScenariosCockpit([s], DEPART, 90).length, 3);
+    assert.equal(fluxModelesRetenus([s], DEPART, "2027-12-31").length, 0);
   });
 
   test("avertissement : Activité actuelle non renseignée", () => {
@@ -270,7 +259,8 @@ describe("KPIs consolidés", () => {
       bfr: { sources: sel("ca"), taux: 10, initial: 0 },
       emprunts: [{ id: "e", libelle: "E", montant: 100_000, dateVersement: "2027-01-10", tauxAnnuel: 0, dureeMois: 10, differeMois: 0 }],
     });
-    const p = projectionStrategique({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [], modeles: [m] });
+    // Départ 2026-07-01 : toute l'année 2027 est au-delà de J+180.
+    const p = projectionStrategique({ soldeInitial: 0, dateDepart: "2026-07-01", horizonMois: 18, fluxTactiques: [], modeles: [m] });
     assert.equal(p.kpis.caAnnuelFinal, 1_200_000);
     assert.equal(p.kpis.bfrFinal, 120_000);
     assert.equal(p.kpis.detteRestante, 0);

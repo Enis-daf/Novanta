@@ -52,7 +52,7 @@ import {
 } from "@/lib/doublonsFactures";
 import DoublonsFactures from "@/components/DoublonsFactures";
 import { calculerProjectionCash, listerFluxProjetes } from "@/lib/cash-engine";
-import { FRONTIERE_TACTIQUE_JOURS, fluxScenariosCockpit } from "@/lib/strategieConsolidation";
+import { FRONTIERE_TACTIQUE_JOURS } from "@/lib/strategieConsolidation";
 import type { ModeleStrategique } from "@/lib/strategieMoteur";
 import { estFactureMasquee, reglementReelARecuperer, todayISO } from "@/lib/dates";
 import { calculerSyntheseMensuelle } from "@/lib/syntheseMensuelle";
@@ -275,8 +275,8 @@ export default function Home() {
   const [droitsStrategie, setDroitsStrategie] = useState<{ autorise: boolean; offre: Offre } | null>(
     !supabaseConfigured ? { autorise: false, offre: "steering" } : null
   );
-  // Activité actuelle et scénarios : lus seulement avec l'offre. Les scénarios actifs Planifiés
-  // entrent dans la courbe et les KPIs du cockpit (matrice de lib/strategieConsolidation.ts).
+  // Activité actuelle et scénarios du Long terme : lus seulement avec l'offre. Ils n'entrent jamais
+  // dans le cockpit (jusqu'à J+180, Futur représente toute la trésorerie prospective).
   const [modelesStrategiques, setModelesStrategiques] = useState<ModeleStrategique[]>([]);
   const [versionStrategie, setVersionStrategie] = useState(0);
   // Échec d'enregistrement d'un étage P&L, par tableau (le classement précédent reste affiché).
@@ -588,19 +588,13 @@ export default function Home() {
         if (!annule) setModelesStrategiques(Array.isArray(corps.modeles) ? corps.modeles : []);
       })
       .catch((erreur) => {
-        console.error("Scénarios stratégiques illisibles :", erreur);
+        console.error("Scénarios Long terme illisibles :", erreur);
         if (!annule) setModelesStrategiques([]);
       });
     return () => {
       annule = true;
     };
   }, [droitsStrategie?.autorise, session?.access_token, versionStrategie]);
-
-  // Flux des scénarios actifs Planifiés dans la fenêtre du cockpit (même matrice que le stratégique).
-  const fluxScenarios = useMemo(
-    () => fluxScenariosCockpit(modelesStrategiques, dateDepart, horizonJours),
-    [modelesStrategiques, dateDepart, horizonJours]
-  );
 
   // Flux de Futur sur la fenêtre tactique canonique (J0 → J+180), quel que soit l'horizon affiché :
   // base de la projection stratégique jusqu'à la frontière. Calculé seulement avec l'offre.
@@ -635,7 +629,6 @@ export default function Home() {
         dateDepart,
         horizonJours,
         remplacements,
-        fluxComplementaires: fluxScenarios,
       }),
     [
       soldeInitial,
@@ -649,7 +642,6 @@ export default function Home() {
       dateDepart,
       horizonJours,
       remplacements,
-      fluxScenarios,
     ]
   );
 
@@ -685,7 +677,6 @@ export default function Home() {
         rentreesRegulieres,
         facturesPrevisionnelles,
         remplacements,
-        fluxScenarios,
       }),
     [
       dateReleve,
@@ -698,7 +689,6 @@ export default function Home() {
       financements,
       rentreesRegulieres,
       remplacements,
-      fluxScenarios,
     ]
   );
 
@@ -2009,7 +1999,7 @@ export default function Home() {
               { cle: "flux", libelle: "Flux de tréso" },
               { cle: "fiabilite", libelle: "Fiabilité de la projection" },
               { cle: "risque", libelle: "Perspectives pondérées" },
-              { cle: "strategique", libelle: "Stratégique" },
+              { cle: "strategique", libelle: "Long terme" },
             ] as const
           ).map((onglet) => (
             <button
@@ -2294,11 +2284,11 @@ export default function Home() {
         ) : null}
       </section>
 
-      {/* Stratégique : Activité actuelle et scénarios à 1 / 3 / 5 ans, offre Pilotage. Hors Pilotage,
+      {/* Long terme : Activité actuelle et scénarios à 1 / 3 / 5 ans, offre Pilotage. Hors Pilotage,
           rien n'est demandé au serveur : l'onglet nomme l'offre nécessaire. */}
-      <section className="onglet-fiabilite" hidden={ongletFutur !== "strategique"} aria-label="Stratégique">
+      <section className="onglet-fiabilite" hidden={ongletFutur !== "strategique"} aria-label="Long terme">
         {!supabaseConfigured ? (
-          <p className="fiabilite-note">Les scénarios stratégiques sont enregistrés par le serveur : configurez Supabase pour les utiliser.</p>
+          <p className="fiabilite-note">Les scénarios du Long terme sont enregistrés par le serveur : configurez Supabase pour les utiliser.</p>
         ) : droitsStrategie?.autorise ? (
           <StrategieVue
             accessToken={session?.access_token ?? null}
@@ -2311,7 +2301,7 @@ export default function Home() {
         ) : droitsStrategie ? (
           <OffreVerrouillee
             capacite="canViewStrategicScenarios"
-            fonctionnalite="La vue « Stratégique »"
+            fonctionnalite="La vue « Long terme »"
             offreActuelle={droitsStrategie.offre}
           />
         ) : null}

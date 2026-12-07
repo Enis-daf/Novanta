@@ -10,12 +10,12 @@ import {
   niveauBfrResultat,
   ResultatModele,
   Serie,
-  StatutScenario,
 } from "./strategieMoteur";
 
-// Consolidation tactique / stratégique. SEUL endroit qui décide quels flux comptent, et d'où ils
-// viennent : la courbe et les KPIs stratégiques, la fiche scénario et le cockpit tactique (90 / 180
-// jours) passent tous par fluxModelesRetenus() et donc par sourceRetenue().
+// Consolidation tactique / Long terme. SEUL endroit qui décide quels flux comptent, et d'où ils
+// viennent : la courbe et les KPIs du Long terme et la fiche scénario passent tous par
+// fluxModelesRetenus() et donc par sourceRetenue(). Le cockpit tactique (90 / 180 jours) n'en reçoit
+// rien : jusqu'à J+180, Futur représente toute la trésorerie prospective.
 
 /** Frontière canonique : jusqu'à J+180 inclus, fenêtre tactique ; au-delà, fenêtre stratégique. */
 export const FRONTIERE_TACTIQUE_JOURS = 180;
@@ -30,48 +30,39 @@ export function fenetreDe(date: string, dateDepart: string): Fenetre {
   return date <= dateFrontiere(dateDepart) ? "tactique" : "strategique";
 }
 
-export type Composante =
-  | { type: "activite" }
-  | { type: "scenario"; actif: boolean; statut: StatutScenario };
+export type Composante = { type: "activite" } | { type: "scenario"; actif: boolean };
 
 /** D'où vient la vérité pour une composante dans une fenêtre. */
 export type SourceRetenue = "tactique" | "modele" | "aucune";
 
 /**
- * MATRICE CANONIQUE (règle produit) :
+ * MATRICE CANONIQUE (règle produit, itération 3) :
  *
  *                                   J0 → J+180     > J+180
  *   Activité actuelle               TACTIQUE       MODÈLE
- *   Scénario actif PLANIFIÉ         MODÈLE         MODÈLE
- *   Scénario actif EN EXÉCUTION     TACTIQUE       MODÈLE
+ *   Scénario actif                  TACTIQUE       MODÈLE
  *   Scénario inactif                aucune         aucune
  *
- * « TACTIQUE » : les données de Futur font foi, les flux du modèle sont neutralisés. Les données
- * de Futur ne sont comptées qu'une fois, dans la fenêtre tactique, quel que soit le nombre de
- * composantes qui s'y réfèrent.
- *
- * Effets induits (décision d'Enis, 2026-12-07) : un scénario PLANIFIÉ n'est pas dans Futur, ni son
- * CA ni les charges et le BFR qu'il induit sur l'Activité actuelle (lignes calculées sur le CA).
- * Dans la fenêtre tactique, l'Activité actuelle contribue donc pour ces seuls effets induits :
- * (Activité consolidée avec les scénarios planifiés) − (Activité de référence). Ceux d'un scénario
- * EN EXÉCUTION sont déjà dans Futur et restent neutralisés.
+ * « TACTIQUE » : les données de Futur font foi et représentent toute la trésorerie prospective ;
+ * aucune hypothèse du Long terme n'y est ajoutée (les flux opérationnels des projets se saisissent
+ * dans Futur). Au-delà de J+180, l'Activité actuelle et les scénarios actifs prennent le relais, à
+ * partir de la trésorerie finale du tactique. La distinction Planifié / En exécution n'existe plus :
+ * tous les scénarios suivent cette règle (le statut enregistré est conservé, sans effet).
  */
 export function sourceRetenue(composante: Composante, fenetre: Fenetre): SourceRetenue {
-  if (composante.type === "activite") return fenetre === "tactique" ? "tactique" : "modele";
-  if (!composante.actif) return "aucune";
-  if (composante.statut === "planifie") return "modele";
+  if (composante.type === "scenario" && !composante.actif) return "aucune";
   return fenetre === "tactique" ? "tactique" : "modele";
 }
 
 function composanteDe(modele: ModeleStrategique): Composante {
-  return modele.type === "activite" ? { type: "activite" } : { type: "scenario", actif: modele.actif, statut: modele.statut };
+  return modele.type === "activite" ? { type: "activite" } : { type: "scenario", actif: modele.actif };
 }
 
 export interface OptionsRetenue {
   // Fiche scénario : ce modèle est ignoré (projection « sans ce scénario »)…
   exclureModeleId?: string;
-  // …ou compté sur son modèle complet, comme un scénario actif planifié (projection « avec ») : la
-  // fiche analyse le modèle stratégique du scénario, jamais une réconciliation avec Futur.
+  // …ou compté comme un scénario actif, même s'il ne l'est pas (projection « avec ») : même règle
+  // que la page principale (rien avant J+180).
   modeleCompletId?: string;
 }
 
@@ -84,9 +75,6 @@ export interface ResultatEntreprise {
   activite: ResultatModele | null; // consolidée (variations de CA des scénarios actifs intégrées)
   activiteReference: ResultatModele | null; // sans aucun scénario
   scenarios: Map<string, ResultatModele>; // scénarios contributeurs
-  // Effets induits sur l'Activité actuelle par les seuls scénarios planifiés (flux de la consolidée
-  // « planifiés » moins ceux de la référence) : ce que l'Activité actuelle apporte en fenêtre tactique.
-  induitsPlanifies: FluxStrategique[];
   anomalies: Anomalie[];
 }
 
@@ -107,46 +95,20 @@ export function calculerEntreprise(modeles: ModeleStrategique[], fin: string, op
   const reference = activite ? calculerModele(activite, { fin: borne }) : null;
   const scenarios = new Map<string, ResultatModele>();
   const apports: ApportsScenarios = { parLigne: new Map(), horsLigne: [] };
-  const apportsPlanifies: ApportsScenarios = { parLigne: new Map(), horsLigne: [] };
-  let tousPlanifies = true;
   for (const modele of modeles) {
     if (modele.type !== "scenario" || !contribue(modele, options)) continue;
     const resultat = calculerModele(modele, { fin: borne, reference });
     scenarios.set(modele.id, resultat);
-    const composante = composanteRetenue(modele, options);
-    const planifie = composante.type === "scenario" && composante.statut === "planifie";
-    tousPlanifies &&= planifie;
-    for (const cible of planifie ? [apports, apportsPlanifies] : [apports]) {
-      for (const [id, serie] of resultat.attributions) cible.parLigne.set(id, [...(cible.parLigne.get(id) ?? []), serie]);
-      if (resultat.horsLigne.points.length > 0) cible.horsLigne.push(resultat.horsLigne);
-    }
+    for (const [id, serie] of resultat.attributions) apports.parLigne.set(id, [...(apports.parLigne.get(id) ?? []), serie]);
+    if (resultat.horsLigne.points.length > 0) apports.horsLigne.push(resultat.horsLigne);
   }
   const consolidee = activite ? calculerModele(activite, { fin: borne, reference, apports }) : null;
-  const aucunPlanifie = apportsPlanifies.parLigne.size === 0 && apportsPlanifies.horsLigne.length === 0;
-  const consolideePlanifies = !activite || aucunPlanifie ? null : tousPlanifies ? consolidee : calculerModele(activite, { fin: borne, reference, apports: apportsPlanifies });
   return {
     activite: consolidee,
     activiteReference: reference,
     scenarios,
-    induitsPlanifies: reference && consolideePlanifies ? ecartFlux(consolideePlanifies.flux, reference.flux) : [],
     anomalies: [...(consolidee?.anomalies ?? []), ...[...scenarios.values()].flatMap((r) => r.anomalies)],
   };
-}
-
-/** Flux de `avec` moins flux de `sans`, par origine, nature et date (écarts nuls omis). */
-function ecartFlux(avec: FluxStrategique[], sans: FluxStrategique[]): FluxStrategique[] {
-  const ecarts = new Map<string, FluxStrategique>();
-  const cumuler = (flux: FluxStrategique[], signe: number) => {
-    for (const f of flux) {
-      const cle = `${f.origineId}|${f.nature}|${f.date}`;
-      const courant = ecarts.get(cle);
-      if (courant) courant.montant += signe * f.montant;
-      else ecarts.set(cle, { ...f, montant: signe * f.montant });
-    }
-  };
-  cumuler(avec, 1);
-  cumuler(sans, -1);
-  return [...ecarts.values()].map((f) => ({ ...f, montant: arrondir(f.montant) })).filter((f) => f.montant !== 0);
 }
 
 function resultatsContributeurs(entreprise: ResultatEntreprise): ResultatModele[] {
@@ -164,30 +126,12 @@ export function fluxModelesRetenus(modeles: ModeleStrategique[], dateDepart: str
       if (sourceRetenue(composante, fenetreDe(flux.date, dateDepart)) === "modele") retenus.push(flux);
     }
   }
-  // Fenêtre tactique : l'Activité actuelle est dans Futur, pas les effets qu'y induisent les
-  // scénarios planifiés (voir la matrice).
-  for (const flux of calcul.induitsPlanifies) {
-    if (flux.date < dateDepart || flux.date > fin) continue;
-    if (fenetreDe(flux.date, dateDepart) === "tactique") retenus.push(flux);
-  }
   return retenus;
 }
 
-/** Composante d'un modèle pour la matrice : le scénario analysé en modèle complet compte comme planifié. */
+/** Composante d'un modèle pour la matrice : le scénario analysé dans sa fiche compte comme actif. */
 function composanteRetenue(modele: ModeleStrategique, options: OptionsRetenue): Composante {
-  return modele.id === options.modeleCompletId ? { type: "scenario", actif: true, statut: "planifie" } : composanteDe(modele);
-}
-
-/**
- * Flux de scénarios ajoutés au cockpit tactique (90 / 180 jours) : la même matrice, sur la fenêtre
- * du cockpit. L'Activité actuelle et les scénarios En exécution y sont « tactique » (donc absents :
- * Futur fait foi) ; seuls les scénarios actifs Planifiés y contribuent, avec les effets qu'ils
- * induisent sur l'Activité actuelle (charges et BFR calculés sur le CA).
- */
-export function fluxScenariosCockpit(modeles: ModeleStrategique[], dateDepart: string, horizonJours: number): FluxStrategique[] {
-  if (!estDateValide(dateDepart)) return [];
-  const jours = Math.min(horizonJours, FRONTIERE_TACTIQUE_JOURS);
-  return fluxModelesRetenus(modeles, dateDepart, toISODate(ajouterJours(parseDateISO(dateDepart), jours)));
+  return modele.id === options.modeleCompletId ? { type: "scenario", actif: true } : composanteDe(modele);
 }
 
 export const HORIZONS_STRATEGIQUES = [12, 36, 60] as const;
@@ -347,8 +291,8 @@ export type RubriqueImpact =
 /**
  * Décomposition de l'impact du scénario (avec − sans), par année, en trésorerie (+ encaissement,
  * − décaissement), sur les flux retenus par la matrice : la somme des rubriques est l'impact cumulé
- * de la courbe. Le scénario y est compté en modèle complet (comme planifié) : ses effets indirects
- * (charges et BFR de l'Activité actuelle) comptent dès son démarrage, comme son CA.
+ * de la courbe. Même règle que la page principale : rien avant J+180 (Futur fait foi) ; au-delà, les
+ * effets directs et indirects (charges et BFR de l'Activité actuelle) du scénario.
  */
 export interface ImpactEconomique {
   annees: string[];
