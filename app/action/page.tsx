@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import type { Session } from "@supabase/supabase-js";
 import LoginForm from "@/components/LoginForm";
 import EnTeteCockpit from "@/components/EnTeteCockpit";
-import ActionChantier from "@/components/ActionChantier";
+import ActionModule from "@/components/ActionModule";
 import { supabase, supabaseConfigured } from "@/lib/supabaseClient";
 import { getOrCreateCompanyForBilling } from "@/lib/billing";
 import { moduleActifPourOrganisation, ROUTE_FUTUR, ROUTE_PASSE } from "@/lib/organizationModules";
@@ -21,6 +21,8 @@ export default function ActionPage() {
   // local sans Supabase) renvoie vers Futur.
   const [autorise, setAutorise] = useState(false);
   const [organizationId, setOrganizationId] = useState<string | null>(null);
+  // Nom de la société : en-tête du PDF de décision.
+  const [organisation, setOrganisation] = useState("");
   // Droits de l'offre : Action n'est monté que pour une offre qui l'inclut (lib/offres.ts).
   const [droits, setDroits] = useState<DroitsOrganisation | null>(null);
 
@@ -80,6 +82,7 @@ export default function ActionPage() {
       const droitsOffre = await chargerDroitsOrganisation(supabase!, company.id);
       if (annule) return;
       setDroits(droitsOffre);
+      setOrganisation(company.name);
       setOrganizationId(company.id);
       setAutorise(true);
     })().catch((error) => {
@@ -108,8 +111,18 @@ export default function ActionPage() {
         compte={{ email: session.user.email, passeDisponible: true, onDeconnexion: () => supabase!.auth.signOut() }}
       />
       {droits.capacites.canViewActions ? (
-        // `key` : une organisation = une instance du module.
-        <ActionChantier key={organizationId} organizationId={organizationId} />
+        // `key` : une organisation = une instance du module. Décision et Suivi, sur le même chantier.
+        <ActionModule
+          key={organizationId}
+          organizationId={organizationId}
+          organisation={organisation}
+          utilisateur={{ id: session.user.id, email: session.user.email ?? null }}
+          droits={{
+            passe: droits.capacites.canViewReporting,
+            bfr: droits.capacites.canViewWorkingCapital,
+            futur: droits.capacites.canViewForecast,
+          }}
+        />
       ) : (
         <OffreVerrouillee
           capacite="canViewActions"

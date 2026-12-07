@@ -458,7 +458,8 @@ function transactionsDe(transactions: PastTransactionStockee[], periode: Periode
   return transactions.filter((t) => t.transactionDate >= periode.debut && t.transactionDate <= periode.fin);
 }
 
-function pnlSur(donnees: DonneesPasse, periode: Periode, base: BaseMontants): PnlEnBase {
+/** P&L du module Passé sur une période (aussi lu par le dossier de décision, lib/actionDecision.ts). */
+export function pnlSur(donnees: DonneesPasse, periode: Periode, base: BaseMontants): PnlEnBase {
   return calculerPnlEnBase(
     transactionsDe(donnees.transactions, periode),
     donnees.axeId,

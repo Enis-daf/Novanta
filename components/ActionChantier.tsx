@@ -30,6 +30,7 @@ import {
   lancerChantier,
   supprimerChantierCloture,
 } from "@/lib/actionRepository";
+import type { PreparationSuivi } from "@/lib/actionDecision";
 import { IssueSuppression, MESSAGES_SUPPRESSION } from "@/lib/actionSuppression";
 import { todayISO } from "@/lib/dates";
 import { ConfigExercice } from "@/lib/fiscalPeriods";
@@ -39,6 +40,12 @@ import { Periode } from "@/lib/pastTransactions";
 
 interface ActionChantierProps {
   organizationId: string;
+  // Décision ↔ Suivi : ce que la définition du chantier peut reprendre du dossier de décision
+  // (sur proposition, jamais d'office), et le rattachement du dossier au chantier lancé.
+  preparation?: () => Promise<PreparationSuivi | null>;
+  apresLancement?: (chantierId: string) => Promise<void>;
+  // Incrémenté pour ouvrir directement la définition du chantier (depuis Décision).
+  creationDemandee?: number;
 }
 
 type Chargement =
@@ -51,11 +58,35 @@ type Chargement =
  * actif, puis les données du module Passé sur sa période ; sans chantier, propose d'en définir un.
  * Les chantiers clôturés restent consultables dans l'onglet Historique, tels qu'à leur clôture.
  */
-export default function ActionChantier({ organizationId }: ActionChantierProps) {
+export default function ActionChantier({ organizationId, preparation, apresLancement, creationDemandee = 0 }: ActionChantierProps) {
   const aujourdhui = todayISO();
   const [chargement, setChargement] = useState<Chargement>({ etat: "chargement" });
   const [rechargement, setRechargement] = useState(0);
-  const [creation, setCreation] = useState(false);
+  const [creation, setCreation] = useState(creationDemandee > 0);
+  // Reprise du dossier de décision : lue à l'ouverture de la définition (undefined : en lecture).
+  const [repris, setRepris] = useState<PreparationSuivi | null | undefined>(preparation ? undefined : null);
+
+  useEffect(() => {
+    if (creationDemandee > 0) setCreation(true);
+  }, [creationDemandee]);
+
+  useEffect(() => {
+    if (!creation || !preparation) return;
+    let annule = false;
+    setRepris(undefined);
+    preparation()
+      .then((p) => {
+        if (!annule) setRepris(p);
+      })
+      .catch((error) => {
+        // Sans dossier lisible, la définition reste celle d'aujourd'hui : rien n'est bloqué.
+        console.error("[action] dossier de décision illisible :", error);
+        if (!annule) setRepris(null);
+      });
+    return () => {
+      annule = true;
+    };
+  }, [creation, preparation]);
   const [vue, setVue] = useState<"en_cours" | "historique">("en_cours");
   const [ficheId, setFicheId] = useState<string | null>(null);
   // Retour d'une suppression (« Chantier supprimé. »), affiché au-dessus de l'écran suivant.
@@ -93,7 +124,10 @@ export default function ActionChantier({ organizationId }: ActionChantierProps) 
   );
 
   const lancer = async (nouveau: ChantierALancer) => {
-    await lancerChantier(supabase!, organizationId, nouveau, nouveau.kpis);
+    const chantierId = await lancerChantier(supabase!, organizationId, nouveau, nouveau.kpis);
+    // Le dossier préparé avant lancement devient celui du chantier. Un échec ne remet pas en cause
+    // le lancement : le dossier reste consultable dans Décision.
+    if (apresLancement) await apresLancement(chantierId).catch((error) => console.error("[action] rattachement du dossier de décision impossible :", error));
     setCreation(false);
     setRechargement((n) => n + 1);
   };
@@ -181,7 +215,18 @@ export default function ActionChantier({ organizationId }: ActionChantierProps) 
           onCloture={() => setRechargement((n) => n + 1)}
         />
       ) : creation ? (
-        <ActionCreation aujourdhui={aujourdhui} exercice={exercice} chargerDonnees={chargerDonnees} lancer={lancer} annuler={() => setCreation(false)} />
+        repris === undefined ? (
+          <p className="passe-message">Lecture du dossier de décision…</p>
+        ) : (
+          <ActionCreation
+            aujourdhui={aujourdhui}
+            exercice={exercice}
+            chargerDonnees={chargerDonnees}
+            lancer={lancer}
+            annuler={() => setCreation(false)}
+            preparation={repris}
+          />
+        )
       ) : (
         <ActionVide onDefinir={() => setCreation(true)} />
       )}
