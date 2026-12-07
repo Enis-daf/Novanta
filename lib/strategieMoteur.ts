@@ -2,36 +2,79 @@ import { ajouterMois, estDateValide, genererOccurrencesRecurrentes, parseDateISO
 import { montantMoisSaisonnalise, repartitionUniforme } from "./saisonnalite";
 
 // Moteur stratégique (offre Pilotage) : transforme les HYPOTHÈSES d'un modèle (Activité actuelle ou
-// scénario) en flux mensuels datés. Aucune règle de consolidation ici (frontière J+180, statuts,
-// scénarios actifs) : voir lib/strategieConsolidation.ts, seul endroit qui décide quels flux comptent.
+// scénario) en séries économiques puis en flux de trésorerie datés. Aucune règle de fenêtre ici
+// (frontière J+180, statuts) : voir lib/strategieConsolidation.ts, seul endroit qui décide quels
+// flux comptent.
 //
-// Briques, toutes réutilisées de Futur :
-//  - ligne annuelle : un montant par année civile, réparti par mois comme une Rentrée régulière
-//    saisonnalisée (montantMoisSaisonnalise, 1/12 par défaut) ; une occurrence par mois, ancrée sur
-//    le jour de la date de début (genererOccurrencesRecurrentes, fréquence mensuelle) — même
-//    convention de datation que les Rentrées régulières et les Charges fixes ;
-//  - ligne calculée B = A × x : un seul niveau, la source n'est jamais elle-même calculée (même règle
-//    que les Charges calculées), occurrences aux dates de la source ;
+// Une SÉRIE est la forme commune de toute ligne : montants annuels « théoriques » par année civile
+// et points datés (une occurrence mensuelle, ou une date ponctuelle). Toutes les briques passent par
+// elle — c'est le socle commun des lignes calculées, du BFR et des scénarios :
+//  - ligne annuelle : montants saisis, ou un montant de référence + croissance en % (composée ou sur
+//    base fixe) ; répartie par mois (uniforme, personnalisée, ou identique à une autre ligne) ; une
+//    occurrence par mois ancrée sur le jour de la date de début (même convention que les Rentrées
+//    régulières) ;
+//  - ligne calculée : coefficient × une SÉLECTION de sources (une ligne, plusieurs lignes, ou le CA
+//    total), sur les montants mensuels des sources ; ou, avec décalage, sur les montants annuels de
+//    l'année précédente (année suivante uniquement, ou récurrent cumulé) ;
 //  - ligne ponctuelle : un montant à une date ;
-//  - BFR en % d'une ligne d'entrée annuelle : seule la VARIATION du BFR touche la trésorerie ;
+//  - BFR en % d'une sélection : seule la VARIATION du BFR touche la trésorerie ;
 //  - emprunt à taux fixe : versement, différé (intérêts seuls), échéances constantes.
+//
+// Les dépendances entre lignes forment un graphe sans cycle : un cycle (A dépend de B qui dépend de
+// A, ou une ligne de CA calculée sur le CA total) est une anomalie, jamais une approximation.
+//
+// Signes : le montant économique d'une ligne est signé tel que saisi. Trésorerie = + montant pour
+// une entrée, − montant pour une sortie. Une entrée négative baisse les encaissements, une sortie
+// négative est une économie. Le signe n'est appliqué qu'une fois, à la sortie du moteur.
 
 export type DirectionLigne = "entree" | "sortie";
 export type ModeLigne = "annuel" | "calcule" | "ponctuel";
+// Entrées seulement : « ca » = chiffre d'affaires (compte dans le CA total), « autre » = subvention,
+// apport, cession… null = ligne enregistrée avant la distinction, traitée comme du CA (c'est ce
+// qu'elle était déjà dans les indicateurs).
+export type NatureEntree = "ca" | "autre";
+export type ModeMontants = "saisie" | "croissance";
+export type ModeCroissance = "composee" | "base_fixe";
+export type Decalage = "meme_periode" | "annee_suivante" | "recurrent";
+
+export interface Croissance {
+  anneeReference: number;
+  montantReference: number;
+  // composee : année N = année N−1 × (1 + taux N) ; base_fixe : année N = référence × (1 + taux N).
+  mode: ModeCroissance;
+  taux: Record<string, number>; // % par année postérieure à la référence ; absent = 0 %
+}
+
+export interface SelectionSources {
+  type: "lignes" | "ca_total";
+  ids: string[]; // type "lignes"
+  // « modele » : lignes du modèle lui-même. « activite » : lignes (ou CA total de référence) de
+  // l'Activité actuelle — scénarios seulement.
+  perimetre: "modele" | "activite";
+  // Activité actuelle, sélection de lignes : compter aussi les variations de CA des scénarios
+  // actifs attribuables à ces lignes. Le CA total les inclut toujours.
+  inclureScenarios: boolean;
+}
 
 export interface LigneStrategique {
   id: string;
   direction: DirectionLigne;
   libelle: string;
   mode: ModeLigne;
-  // annuel : première occurrence (son jour ancre les suivantes) ; ponctuel : date du flux.
+  nature: NatureEntree | null; // entrées seulement
+  // annuel (et calculé décalé) : première occurrence (son jour ancre les suivantes) ; ponctuel : date.
   dateDebut: string | null;
-  dateFin: string | null; // annuel seulement ; null = sans fin
-  montantsAnnuels: Record<string, number> | null; // annuel : { "2027": 300000, ... }
-  ponderations: number[] | null; // annuel : 12 poids (total 100 %) ; null = uniforme
+  dateFin: string | null; // null = sans fin
+  modeMontants: ModeMontants; // annuel
+  montantsAnnuels: Record<string, number> | null; // annuel, saisie : { "2027": 300000, ... }
+  croissance: Croissance | null; // annuel, croissance
+  ponderations: number[] | null; // 12 poids (total 100 %) ; null = uniforme (ou référence)
+  repartitionRef: string | null; // répartition identique à une autre ligne du même modèle
   montant: number | null; // ponctuel
-  sourceId: string | null; // calcule
-  taux: number | null; // calcule : %
+  sources: SelectionSources | null; // calcule
+  taux: number | null; // calcule : coefficient en %
+  decalage: Decalage; // calcule
+  montantInitial: number | null; // calcule récurrent : récurrent déjà existant la première année
 }
 
 export interface EmpruntStrategique {
@@ -45,10 +88,10 @@ export interface EmpruntStrategique {
 }
 
 export interface BfrStrategique {
-  sourceId: string; // ligne d'entrée annuelle du modèle
-  taux: number; // BFR / CA, en %
-  // BFR de départ (fin de l'année précédant la première année de la ligne). null = constaté au même
-  // taux sur la première année (activité existante) ; 0 = nouvelle activité.
+  sources: SelectionSources; // toujours sur le périmètre du modèle
+  taux: number; // BFR / base, en %
+  // BFR de départ (avant la première année de la base). null = constaté au même taux sur la
+  // première année (activité existante) ; 0 = nouvelle activité.
   initial: number | null;
 }
 
@@ -76,104 +119,564 @@ export interface FluxStrategique {
   libelle: string;
   date: string; // YYYY-MM-DD
   montant: number; // signé : + entrée de trésorerie, − sortie
+  ca?: boolean; // entrée de chiffre d'affaires
+}
+
+export interface Anomalie {
+  modeleId: string;
+  ligneId: string | null;
+  message: string;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Séries
+// ------------------------------------------------------------------------------------------------
+
+export interface PointSerie {
+  date: string;
+  montant: number; // économique, signé tel que saisi
+  cumul: number; // part théorique de l'année atteinte à cette date (0 à 1)
+}
+
+export interface Serie {
+  annuel: Map<number, number>; // montant annuel théorique par année civile
+  points: PointSerie[]; // triés, une date au plus une fois
 }
 
 function arrondirCentimes(montant: number): number {
   return Math.round(montant * 100) / 100;
 }
 
-function montantAnnuel(ligne: LigneStrategique, annee: number): number {
-  const valeur = ligne.montantsAnnuels?.[String(annee)];
-  return typeof valeur === "number" && Number.isFinite(valeur) ? valeur : 0;
+export function serieVide(): Serie {
+  return { annuel: new Map(), points: [] };
 }
 
-function ponderationsEffectives(ligne: LigneStrategique): number[] {
-  return ligne.ponderations ?? repartitionUniforme();
-}
+/** Σ coef × série. La part cumulée d'une date est la moyenne des parts, pondérée par les montants annuels. */
+export function combinerSeries(parts: { serie: Serie; coef: number }[]): Serie {
+  const utiles = parts.filter((p) => p.coef !== 0 && (p.serie.points.length > 0 || p.serie.annuel.size > 0));
+  if (utiles.length === 0) return serieVide();
+  if (utiles.length === 1 && utiles[0].coef === 1) return utiles[0].serie;
 
-/** Dates des occurrences mensuelles d'une ligne annuelle, de sa date de début jusqu'à `fin`. */
-function occurrencesAnnuelles(ligne: LigneStrategique, fin: Date): Date[] {
-  if (ligne.mode !== "annuel" || !estDateValide(ligne.dateDebut)) return [];
-  return genererOccurrencesRecurrentes(ligne.dateDebut, "mensuel", ligne.dateFin, fin);
-}
+  const annuel = new Map<number, number>();
+  for (const { serie, coef } of utiles) for (const [annee, montant] of serie.annuel) annuel.set(annee, (annuel.get(annee) ?? 0) + coef * montant);
 
-/** Montant (positif) d'une ligne annuelle pour l'occurrence du mois de `date`. null = indisponible. */
-export function montantMensuelLigneAnnuelle(ligne: LigneStrategique, date: Date): number | null {
-  const annuel = montantAnnuel(ligne, date.getFullYear());
-  if (annuel === 0) return 0;
-  return montantMoisSaisonnalise({ montantAnnuel: annuel, ponderationsMensuelles: ponderationsEffectives(ligne) }, date.getMonth());
-}
-
-function signe(direction: DirectionLigne, montant: number): number {
-  return direction === "entree" ? montant : -montant;
-}
-
-/** Flux (positifs, non signés) d'une ligne non calculée, datés, jusqu'à `fin`. */
-function fluxBrutsLigne(ligne: LigneStrategique, fin: Date): { date: Date; montant: number }[] {
-  if (ligne.mode === "ponctuel") {
-    if (!estDateValide(ligne.dateDebut) || ligne.montant === null) return [];
-    const date = parseDateISO(ligne.dateDebut);
-    return date <= fin && ligne.montant > 0 ? [{ date, montant: ligne.montant }] : [];
+  const dates = [...new Set(utiles.flatMap((p) => p.serie.points.map((pt) => pt.date)))].sort();
+  const curseurs = utiles.map(() => 0);
+  const derniers: { annee: number; cumul: number }[] = utiles.map(() => ({ annee: -1, cumul: 0 }));
+  const points: PointSerie[] = [];
+  for (const date of dates) {
+    const annee = Number(date.slice(0, 4));
+    let montant = 0;
+    utiles.forEach(({ serie, coef }, i) => {
+      while (curseurs[i] < serie.points.length && serie.points[curseurs[i]].date <= date) {
+        const pt = serie.points[curseurs[i]];
+        derniers[i] = { annee: Number(pt.date.slice(0, 4)), cumul: pt.cumul };
+        if (pt.date === date) montant += coef * pt.montant;
+        curseurs[i]++;
+      }
+    });
+    let numerateur = 0;
+    let denominateur = 0;
+    let somme = 0;
+    let presents = 0;
+    utiles.forEach(({ serie, coef }, i) => {
+      const part = derniers[i].annee === annee ? derniers[i].cumul : 0;
+      const poids = coef * (serie.annuel.get(annee) ?? 0);
+      numerateur += poids * part;
+      denominateur += poids;
+      if (serie.points.some((pt) => pt.date.startsWith(String(annee)))) {
+        somme += part;
+        presents++;
+      }
+    });
+    const cumul = Math.abs(denominateur) > 1e-9 ? numerateur / denominateur : presents > 0 ? somme / presents : 0;
+    points.push({ date, montant: arrondirCentimes(montant), cumul });
   }
-  if (ligne.mode !== "annuel") return [];
-  const flux: { date: Date; montant: number }[] = [];
-  for (const date of occurrencesAnnuelles(ligne, fin)) {
-    const montant = montantMensuelLigneAnnuelle(ligne, date);
-    if (montant !== null && montant > 0) flux.push({ date, montant });
-  }
-  return flux;
-}
-
-/** BFR cible en fin d'année civile (taux × montant annuel de la ligne source). */
-function bfrFinAnnee(ligne: LigneStrategique, bfr: BfrStrategique, annee: number): number {
-  return (bfr.taux / 100) * montantAnnuel(ligne, annee);
-}
-
-function bfrDepart(ligne: LigneStrategique, bfr: BfrStrategique): number {
-  if (!estDateValide(ligne.dateDebut)) return 0;
-  const premiereAnnee = parseDateISO(ligne.dateDebut).getFullYear();
-  return bfr.initial ?? bfrFinAnnee(ligne, bfr, premiereAnnee);
+  return { annuel, points };
 }
 
 /**
- * Variations mensuelles du BFR. Le BFR suit la progression mensuelle du CA de la ligne source : la
- * variation annuelle (BFR fin d'année − BFR fin d'année précédente) est répartie selon les mêmes
- * poids mensuels que le CA, aux mêmes dates. Un CA qui monte consomme du cash (flux négatif), un CA
- * qui baisse en libère. Jamais une dépense annuelle répétée.
+ * coef % × série (ligne calculée sur la même période). Arrondi au centime sur le CUMUL de l'année
+ * (chaque point = écart entre deux cumuls arrondis) : la somme annuelle vaut exactement coef × la
+ * somme annuelle de la base.
  */
-function fluxBfr(modele: ModeleStrategique, fin: Date): FluxStrategique[] {
-  const bfr = modele.bfr;
-  if (!bfr) return [];
-  const ligne = modele.lignes.find((l) => l.id === bfr.sourceId);
-  if (!ligne || ligne.mode !== "annuel" || ligne.direction !== "entree" || !estDateValide(ligne.dateDebut)) return [];
-  const premiereAnnee = parseDateISO(ligne.dateDebut).getFullYear();
-  const poids = ponderationsEffectives(ligne);
+function appliquerTaux(serie: Serie, taux: number): Serie {
+  const facteur = taux / 100;
+  const annuel = new Map<number, number>();
+  for (const [annee, montant] of serie.annuel) annuel.set(annee, montant * facteur);
+  let anneeCourante = "";
+  let cumulBase = 0;
+  let cumulArrondi = 0;
+  const points = serie.points.map((pt) => {
+    if (pt.date.slice(0, 4) !== anneeCourante) {
+      anneeCourante = pt.date.slice(0, 4);
+      cumulBase = 0;
+      cumulArrondi = 0;
+    }
+    cumulBase += pt.montant;
+    const nouveau = arrondirCentimes(cumulBase * facteur);
+    const montant = arrondirCentimes(nouveau - cumulArrondi);
+    cumulArrondi = nouveau;
+    return { date: pt.date, montant, cumul: pt.cumul };
+  });
+  return { annuel, points };
+}
+
+/** Poids valides (12 poids positifs, total dans la tolérance) normalisés à 1, ou null. */
+function poidsNormalises(poids: number[]): number[] | null {
+  if (montantMoisSaisonnalise({ montantAnnuel: 1, ponderationsMensuelles: poids }, 0) === null) return null;
+  const total = poids.reduce((a, p) => a + p, 0);
+  return poids.map((p) => p / total);
+}
+
+/**
+ * Série d'une ligne répartie par mois : montants annuels → une occurrence par mois dès dateDebut.
+ * Montant d'un mois = annuel × part cumulée à la fin du mois − annuel × part cumulée à la fin du mois
+ * précédent, chacun arrondi au centime : une année complète totalise exactement son montant annuel.
+ */
+function serieRepartie(ligne: LigneStrategique, montantAnnuel: (annee: number) => number, poids: number[], fin: Date): Serie | null {
+  if (!estDateValide(ligne.dateDebut)) return serieVide();
+  const normalises = poidsNormalises(poids);
+  if (!normalises) return null;
+  const occurrences = genererOccurrencesRecurrentes(ligne.dateDebut, "mensuel", ligne.dateFin, fin);
   const totalPoids = poids.reduce((a, p) => a + p, 0);
-  if (totalPoids <= 0) return [];
-  const flux: FluxStrategique[] = [];
-  // Niveau cumulé arrondi, puis différence entre deux niveaux : la somme des variations d'une année
-  // vaut exactement la variation annuelle (pas de dérive d'arrondi mois par mois).
+  const partCumulee = (mois: number) => normalises.slice(0, mois + 1).reduce((a, p) => a + p, 0);
+  const annuel = new Map<number, number>();
+  const points: PointSerie[] = [];
   let anneeCourante = -1;
   let poidsCumules = 0;
-  let niveauPrecedent = 0;
-  for (const date of occurrencesAnnuelles(ligne, fin)) {
+  for (const date of occurrences) {
     const annee = date.getFullYear();
-    const depart = annee === premiereAnnee ? bfrDepart(ligne, bfr) : bfrFinAnnee(ligne, bfr, annee - 1);
     if (annee !== anneeCourante) {
       anneeCourante = annee;
       poidsCumules = 0;
-      niveauPrecedent = arrondirCentimes(depart);
+      annuel.set(annee, montantAnnuel(annee));
     }
     poidsCumules += poids[date.getMonth()];
-    const niveau = arrondirCentimes(depart + (bfrFinAnnee(ligne, bfr, annee) - depart) * (poidsCumules / totalPoids));
-    const montant = arrondirCentimes(-(niveau - niveauPrecedent));
-    niveauPrecedent = niveau;
-    if (montant !== 0) {
-      flux.push({ modeleId: modele.id, origineId: modele.id, nature: "bfr", libelle: `Variation du BFR — ${ligne.libelle}`, date: toISODate(date), montant });
+    const a = annuel.get(annee) ?? 0;
+    const mois = date.getMonth();
+    const montant = arrondirCentimes(arrondirCentimes(a * (mois === 11 ? 1 : partCumulee(mois))) - arrondirCentimes(mois === 0 ? 0 : a * partCumulee(mois - 1)));
+    points.push({ date: toISODate(date), montant, cumul: totalPoids > 0 ? poidsCumules / totalPoids : 0 });
+  }
+  return { annuel, points };
+}
+
+// ------------------------------------------------------------------------------------------------
+// Montants annuels
+// ------------------------------------------------------------------------------------------------
+
+function nombreFini(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
+/** Montants calculés d'une croissance, année par année, de la référence jusqu'à anneeFin. */
+export function montantsCroissance(croissance: Croissance, anneeFin: number): Record<string, number> {
+  const resultat: Record<string, number> = {};
+  const reference = nombreFini(croissance.montantReference);
+  let precedent = reference;
+  resultat[String(croissance.anneeReference)] = arrondirCentimes(reference);
+  for (let annee = croissance.anneeReference + 1; annee <= anneeFin; annee++) {
+    const taux = nombreFini(croissance.taux[String(annee)]) / 100;
+    const montant = croissance.mode === "composee" ? precedent * (1 + taux) : reference * (1 + taux);
+    precedent = montant;
+    resultat[String(annee)] = arrondirCentimes(montant);
+  }
+  return resultat;
+}
+
+/** Montant annuel saisi (ou issu de la croissance) d'une ligne annuelle. */
+export function montantAnnuelLigne(ligne: LigneStrategique, annee: number): number {
+  if (ligne.modeMontants === "croissance" && ligne.croissance) {
+    if (annee < ligne.croissance.anneeReference) return 0;
+    return montantsCroissance(ligne.croissance, annee)[String(annee)] ?? 0;
+  }
+  return nombreFini(ligne.montantsAnnuels?.[String(annee)]);
+}
+
+/** Taux de croissance composés implicites de montants saisis (2 décimales), ou null s'ils ne les reproduisent pas exactement. */
+export function croissanceDepuisSaisie(montants: Record<string, number>, annees: number[]): Croissance | null {
+  const renseignees = annees.filter((a) => typeof montants[String(a)] === "number");
+  if (renseignees.length === 0) return null;
+  const reference = renseignees[0];
+  const taux: Record<string, number> = {};
+  let precedent = montants[String(reference)];
+  for (const annee of annees.filter((a) => a > reference)) {
+    const montant = montants[String(annee)];
+    if (typeof montant !== "number" || precedent === 0) return null;
+    taux[String(annee)] = Math.round((montant / precedent - 1) * 10000) / 100;
+    precedent = montant;
+  }
+  const croissance: Croissance = { anneeReference: reference, montantReference: montants[String(reference)], mode: "composee", taux };
+  const recalcules = montantsCroissance(croissance, annees[annees.length - 1]);
+  return annees.filter((a) => a >= reference).every((a) => recalcules[String(a)] === montants[String(a)]) ? croissance : null;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Calcul d'un modèle
+// ------------------------------------------------------------------------------------------------
+
+/** La ligne compte-t-elle dans le CA total ? */
+export function estLigneCa(ligne: LigneStrategique): boolean {
+  return ligne.direction === "entree" && ligne.nature !== "autre";
+}
+
+/** La ligne a-t-elle une répartition mensuelle propre (montants annuels répartis par mois) ? */
+export function aRepartition(ligne: LigneStrategique): boolean {
+  return ligne.mode === "annuel" || (ligne.mode === "calcule" && ligne.decalage !== "meme_periode");
+}
+
+/** Apports des scénarios actifs à l'Activité actuelle (passe consolidée). */
+export interface ApportsScenarios {
+  parLigne: Map<string, Serie[]>; // variations de CA attribuables à une ligne de l'Activité actuelle
+  horsLigne: Serie[]; // CA des scénarios non attribuable à une ligne précise
+}
+
+export interface ContexteCalcul {
+  fin: Date; // borne des flux de trésorerie ; les séries vont jusqu'au 31/12 de son année
+  reference?: ResultatModele | null; // Activité actuelle de référence (sources « activite », options non cochées)
+  apports?: ApportsScenarios; // Activité actuelle seulement : passe consolidée
+}
+
+export interface ResultatModele {
+  modele: ModeleStrategique;
+  propres: Map<string, Serie>; // série de chaque ligne, sur ses sources
+  consolidees: Map<string, Serie>; // propre + variations de CA attribuées (Activité actuelle)
+  caTotal: Serie; // CA total du modèle (consolidé pour l'Activité actuelle en passe consolidée)
+  attributions: Map<string, Serie>; // scénario : variations de CA attribuées aux lignes de l'Activité actuelle
+  horsLigne: Serie; // scénario : CA non attribuable
+  bfr: { depart: number; variations: { date: string; montant: number }[] } | null;
+  flux: FluxStrategique[]; // trésorerie, jusqu'au 31/12 de l'année de fin
+  anomalies: Anomalie[];
+}
+
+class ErreurDependance extends Error {
+  constructor(readonly ligneId: string, readonly chaine: string[]) {
+    super("dépendance circulaire");
+  }
+}
+
+function libelleDe(ligne: LigneStrategique): string {
+  return ligne.libelle.trim() ? `« ${ligne.libelle.trim()} »` : "Une ligne";
+}
+
+/** Calcule toutes les séries et les flux d'un modèle. Jamais d'exception : les anomalies sont listées. */
+export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): ResultatModele {
+  const finCalcul = new Date(ctx.fin.getFullYear(), 11, 31);
+  const anneeFin = finCalcul.getFullYear();
+  const parId = new Map(modele.lignes.map((l) => [l.id, l]));
+  const anomalies: Anomalie[] = [];
+  const signaler = (ligneId: string | null, message: string) => {
+    if (!anomalies.some((a) => a.ligneId === ligneId && a.message === message)) anomalies.push({ modeleId: modele.id, ligneId, message });
+  };
+  const consolide = !!ctx.apports && modele.type === "activite";
+  const reference = ctx.reference ?? null;
+
+  // Poids mensuels effectifs (référence dynamique à une autre ligne, résolue à chaque calcul).
+  const poidsResolus = new Map<string, number[] | null>();
+  const poidsDe = (ligne: LigneStrategique, chemin: string[] = []): number[] | null => {
+    if (poidsResolus.has(ligne.id)) return poidsResolus.get(ligne.id) ?? null;
+    let resultat: number[] | null;
+    if (!ligne.repartitionRef) resultat = ligne.ponderations ?? repartitionUniforme();
+    else if (chemin.includes(ligne.id)) {
+      signaler(ligne.id, `${libelleDe(ligne)} : répartition circulaire.`);
+      resultat = null;
+    } else {
+      const ref = parId.get(ligne.repartitionRef);
+      if (!ref || !aRepartition(ref)) {
+        signaler(ligne.id, `${libelleDe(ligne)} : la ligne de référence de la répartition est introuvable.`);
+        resultat = null;
+      } else resultat = poidsDe(ref, [...chemin, ligne.id]);
+    }
+    poidsResolus.set(ligne.id, resultat);
+    return resultat;
+  };
+
+  const propres = new Map<string, Serie>();
+  const consolidees = new Map<string, Serie>();
+  const enCours: string[] = [];
+  let caTotalCache: Serie | null = null;
+  const attributions = new Map<string, Serie[]>();
+  const attribueParLigne = new Map<string, Serie>(); // scénario : part de chaque ligne attribuée à l'Activité actuelle
+
+  const caTotal = (): Serie => {
+    if (caTotalCache) return caTotalCache;
+    if (enCours.includes("ca_total")) throw new ErreurDependance("ca_total", [...enCours]);
+    enCours.push("ca_total");
+    let parts: { serie: Serie; coef: number }[];
+    try {
+      parts = modele.lignes.filter(estLigneCa).map((l) => ({ serie: consolidee(l), coef: 1 }));
+    } finally {
+      enCours.pop();
+    }
+    if (consolide) for (const s of ctx.apports!.horsLigne) parts.push({ serie: s, coef: 1 });
+    caTotalCache = combinerSeries(parts);
+    return caTotalCache;
+  };
+
+  // Série d'une ligne prise comme SOURCE : consolidée (avec les variations de CA des scénarios) ou
+  // de référence (Activité actuelle sans scénario).
+  const consolidee = (ligne: LigneStrategique): Serie => {
+    const propre = serie(ligne);
+    if (!consolide) return propre;
+    if (consolidees.has(ligne.id)) return consolidees.get(ligne.id)!;
+    const apports = ctx.apports!.parLigne.get(ligne.id) ?? [];
+    const resultat = apports.length === 0 ? propre : combinerSeries([{ serie: propre, coef: 1 }, ...apports.map((s) => ({ serie: s, coef: 1 }))]);
+    consolidees.set(ligne.id, resultat);
+    return resultat;
+  };
+
+  /** Base d'une sélection, et ce qu'elle contient de lignes de CA de l'Activité actuelle (attribution). */
+  const base = (ligne: LigneStrategique | null, selection: SelectionSources): { serie: Serie; caActivite: string[] | "total" | null } => {
+    if (selection.perimetre === "activite") {
+      if (modele.type !== "scenario" || !reference) {
+        signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : l'Activité actuelle n'est pas renseignée.`);
+        return { serie: serieVide(), caActivite: null };
+      }
+      if (selection.type === "ca_total") return { serie: reference.caTotal, caActivite: "total" };
+      const parts: { serie: Serie; coef: number }[] = [];
+      const ca: string[] = [];
+      for (const id of selection.ids) {
+        const source = reference.modele.lignes.find((l) => l.id === id);
+        const s = reference.propres.get(id);
+        if (!source || !s) {
+          signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : une ligne de base de l'Activité actuelle est introuvable.`);
+          continue;
+        }
+        parts.push({ serie: s, coef: 1 });
+        if (estLigneCa(source)) ca.push(id);
+      }
+      return { serie: combinerSeries(parts), caActivite: ca };
+    }
+    if (selection.type === "ca_total") return { serie: caTotal(), caActivite: null };
+    const parts: { serie: Serie; coef: number }[] = [];
+    for (const id of selection.ids) {
+      const source = parId.get(id);
+      if (!source || source.id === ligne?.id) {
+        signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : une ligne de base est introuvable.`);
+        continue;
+      }
+      // Activité actuelle : la sélection de lignes reste sur le CA de RÉFÉRENCE, sauf option cochée.
+      if (consolide && !selection.inclureScenarios && reference) parts.push({ serie: reference.propres.get(id) ?? serie(source), coef: 1 });
+      else parts.push({ serie: consolidee(source), coef: 1 });
+    }
+    return { serie: combinerSeries(parts), caActivite: null };
+  };
+
+  const calculerSerie = (ligne: LigneStrategique): Serie => {
+    if (ligne.mode === "ponctuel") {
+      if (!estDateValide(ligne.dateDebut) || typeof ligne.montant !== "number" || !Number.isFinite(ligne.montant)) return serieVide();
+      const date = parseDateISO(ligne.dateDebut);
+      if (date > finCalcul) return serieVide();
+      return { annuel: new Map([[date.getFullYear(), ligne.montant]]), points: [{ date: ligne.dateDebut, montant: ligne.montant, cumul: 1 }] };
+    }
+    if (ligne.mode === "annuel") {
+      const poids = poidsDe(ligne);
+      if (!poids) return serieVide();
+      const debut = estDateValide(ligne.dateDebut) ? parseDateISO(ligne.dateDebut).getFullYear() : anneeFin;
+      const finLigne = estDateValide(ligne.dateFin) ? parseDateISO(ligne.dateFin).getFullYear() : anneeFin;
+      const resultat = serieRepartie(ligne, (annee) => (annee >= debut && annee <= finLigne ? montantAnnuelLigne(ligne, annee) : 0), poids, finCalcul);
+      if (!resultat) signaler(ligne.id, `${libelleDe(ligne)} : répartition mensuelle invalide.`);
+      return resultat ?? serieVide();
+    }
+    // Ligne calculée.
+    if (!ligne.sources || typeof ligne.taux !== "number" || !Number.isFinite(ligne.taux)) {
+      signaler(ligne.id, `${libelleDe(ligne)} : base de calcul ou coefficient manquant.`);
+      return serieVide();
+    }
+    const { serie: source, caActivite } = base(ligne, ligne.sources);
+    if (ligne.decalage === "meme_periode") {
+      const resultat = appliquerTaux(source, ligne.taux);
+      // Scénario : une variation de CA calculée sur des lignes de CA de l'Activité actuelle leur est
+      // attribuée, ligne par ligne, au prorata exact de leurs montants (B = x × A est linéaire). Le
+      // reste (base hors CA) n'est attribué à rien.
+      if (modele.type === "scenario" && estLigneCa(ligne) && caActivite && reference) {
+        const ids = caActivite === "total" ? reference.modele.lignes.filter(estLigneCa).map((l) => l.id) : caActivite;
+        const parts: { serie: Serie; coef: number }[] = [];
+        for (const id of ids) {
+          const s = reference.propres.get(id);
+          if (!s) continue;
+          const part = appliquerTaux(s, ligne.taux);
+          attributions.set(id, [...(attributions.get(id) ?? []), part]);
+          parts.push({ serie: part, coef: 1 });
+        }
+        const attribue = combinerSeries(parts);
+        attribueParLigne.set(ligne.id, attribue);
+        if (caActivite === "total") return attribue;
+        const reste = combinerSeries([{ serie: resultat, coef: 1 }, { serie: attribue, coef: -1 }]);
+        return combinerSeries([{ serie: attribue, coef: 1 }, { serie: reste, coef: 1 }]);
+      }
+      return resultat;
+    }
+    // Décalage d'une année : montants annuels calculés sur l'année précédente de la base, répartis
+    // par mois comme une ligne annuelle.
+    const poids = poidsDe(ligne);
+    if (!poids) return serieVide();
+    const debut = estDateValide(ligne.dateDebut) ? parseDateISO(ligne.dateDebut).getFullYear() : anneeFin;
+    const coef = ligne.taux / 100;
+    const annuels = new Map<number, number>();
+    // Récurrent(N) = Récurrent(N−1) + Base(N−1) × coefficient, à partir du récurrent initial.
+    let recurrent = nombreFini(ligne.montantInitial);
+    for (let annee = debut; annee <= anneeFin; annee++) {
+      const precedent = source.annuel.get(annee - 1) ?? 0;
+      if (ligne.decalage === "annee_suivante") annuels.set(annee, arrondirCentimes(precedent * coef));
+      else {
+        recurrent += precedent * coef;
+        annuels.set(annee, arrondirCentimes(recurrent));
+      }
+    }
+    const finLigne = estDateValide(ligne.dateFin) ? parseDateISO(ligne.dateFin).getFullYear() : anneeFin;
+    const resultat = serieRepartie(ligne, (annee) => (annee <= finLigne ? annuels.get(annee) ?? 0 : 0), poids, finCalcul);
+    if (!resultat) signaler(ligne.id, `${libelleDe(ligne)} : répartition mensuelle invalide.`);
+    return resultat ?? serieVide();
+  };
+
+  function serie(ligne: LigneStrategique): Serie {
+    const deja = propres.get(ligne.id);
+    if (deja) return deja;
+    if (enCours.includes(ligne.id)) throw new ErreurDependance(ligne.id, [...enCours]);
+    enCours.push(ligne.id);
+    let resultat: Serie;
+    try {
+      resultat = calculerSerie(ligne);
+    } finally {
+      enCours.pop();
+    }
+    propres.set(ligne.id, resultat);
+    return resultat;
+  }
+
+  // Cycle : seules les lignes DU cycle sont neutralisées (série vide) et signalées ; les autres
+  // sont ensuite calculées normalement. Jamais d'approximation successive.
+  for (const ligne of modele.lignes) {
+    for (let essai = 0; essai <= modele.lignes.length && !propres.has(ligne.id); essai++) {
+      try {
+        serie(ligne);
+      } catch (e) {
+        if (!(e instanceof ErreurDependance)) throw e;
+        const chaine = [...e.chaine, e.ligneId];
+        const debut = chaine.indexOf(e.ligneId);
+        const enCycle = chaine.slice(debut).filter((id) => id !== "ca_total");
+        enCours.length = 0;
+        caTotalCache = null;
+        consolidees.clear();
+        for (const id of new Set(enCycle)) {
+          const l = parId.get(id);
+          if (!l) continue;
+          signaler(id, `${libelleDe(l)} : dépendance circulaire (une ligne ne peut pas dépendre d'elle-même, directement ou via le CA total).`);
+          propres.set(id, serieVide());
+        }
+      }
     }
   }
-  return flux;
+
+  // BFR : stock en % de la base ; seule sa variation touche la trésorerie.
+  let bfr: ResultatModele["bfr"] = null;
+  if (modele.bfr) {
+    let baseBfr: Serie;
+    try {
+      baseBfr = base(null, { ...modele.bfr.sources, perimetre: "modele" }).serie;
+    } catch (e) {
+      if (!(e instanceof ErreurDependance)) throw e;
+      baseBfr = serieVide();
+    }
+    // BFR initial « constaté » : toujours celui de l'entreprise telle qu'elle est (référence), jamais
+    // recalculé sur un CA qui contient déjà les scénarios — sinon leur consommation de BFR disparaîtrait.
+    const departReference = consolide && modele.bfr.initial === null ? reference?.bfr?.depart : undefined;
+    bfr = variationsBfr(baseBfr, modele.bfr, departReference);
+  }
+
+  const flux: FluxStrategique[] = [];
+  for (const ligne of modele.lignes) {
+    const s = propres.get(ligne.id) ?? serieVide();
+    for (const pt of s.points) {
+      if (pt.montant === 0) continue;
+      flux.push({
+        modeleId: modele.id,
+        origineId: ligne.id,
+        nature: ligne.direction,
+        libelle: ligne.libelle,
+        date: pt.date,
+        montant: ligne.direction === "entree" ? pt.montant : -pt.montant,
+        ...(estLigneCa(ligne) ? { ca: true } : {}),
+      });
+    }
+  }
+  if (bfr) {
+    for (const v of bfr.variations) {
+      flux.push({ modeleId: modele.id, origineId: modele.id, nature: "bfr", libelle: "Variation du BFR", date: v.date, montant: v.montant });
+    }
+  }
+  for (const emprunt of modele.emprunts) flux.push(...fluxEmprunt(modele, emprunt, finCalcul));
+
+  const consolideesFinales = new Map<string, Serie>();
+  for (const ligne of modele.lignes) consolideesFinales.set(ligne.id, consolide ? consolidee(ligne) : propres.get(ligne.id) ?? serieVide());
+  const attributionsCombinees = new Map<string, Serie>();
+  for (const [id, parts] of attributions) attributionsCombinees.set(id, combinerSeries(parts.map((s) => ({ serie: s, coef: 1 }))));
+
+  let caTotalFinal: Serie;
+  try {
+    caTotalFinal = caTotal();
+  } catch (e) {
+    if (!(e instanceof ErreurDependance)) throw e;
+    caTotalFinal = serieVide();
+  }
+
+  return {
+    modele,
+    propres,
+    consolidees: consolideesFinales,
+    caTotal: caTotalFinal,
+    attributions: attributionsCombinees,
+    horsLigne: combinerSeries(
+      modele.type !== "scenario"
+        ? []
+        : modele.lignes.filter(estLigneCa).flatMap((l) => {
+            const propre = propres.get(l.id) ?? serieVide();
+            const attribue = attribueParLigne.get(l.id);
+            return attribue ? [{ serie: propre, coef: 1 }, { serie: attribue, coef: -1 }] : [{ serie: propre, coef: 1 }];
+          })
+    ),
+    bfr,
+    flux,
+    anomalies,
+  };
 }
+
+/**
+ * Variations du BFR. Cible de fin d'année = taux × montant annuel de la base ; dans l'année, le niveau
+ * suit la part cumulée de la base (montée progressive, mêmes dates que la base). Chaque année part du
+ * niveau effectivement atteint l'année précédente : aucune variation n'est perdue d'une année à
+ * l'autre. Un CA qui monte consomme du cash, un CA qui baisse en libère. Jamais le stock entier
+ * chaque année.
+ */
+function variationsBfr(baseBfr: Serie, bfr: BfrStrategique, departImpose?: number): { depart: number; variations: { date: string; montant: number }[] } {
+  const taux = bfr.taux / 100;
+  const premiere = baseBfr.points[0];
+  if (!premiere) return { depart: arrondirCentimes(departImpose ?? bfr.initial ?? 0), variations: [] };
+  const premiereAnnee = Number(premiere.date.slice(0, 4));
+  const depart = arrondirCentimes(departImpose ?? bfr.initial ?? taux * (baseBfr.annuel.get(premiereAnnee) ?? 0));
+  const variations: { date: string; montant: number }[] = [];
+  let niveau = depart;
+  let anneeCourante = -1;
+  let departAnnee = depart;
+  for (const pt of baseBfr.points) {
+    const annee = Number(pt.date.slice(0, 4));
+    if (annee !== anneeCourante) {
+      anneeCourante = annee;
+      departAnnee = niveau;
+    }
+    const cible = taux * (baseBfr.annuel.get(annee) ?? 0);
+    const nouveau = arrondirCentimes(departAnnee + (cible - departAnnee) * pt.cumul);
+    const montant = arrondirCentimes(-(nouveau - niveau));
+    niveau = nouveau;
+    if (montant !== 0) variations.push({ date: pt.date, montant });
+  }
+  return { depart, variations };
+}
+
+// ------------------------------------------------------------------------------------------------
+// Emprunts
+// ------------------------------------------------------------------------------------------------
 
 export interface EcheanceEmprunt {
   date: string;
@@ -218,44 +721,29 @@ function fluxEmprunt(modele: ModeleStrategique, emprunt: EmpruntStrategique, fin
   return flux;
 }
 
+// ------------------------------------------------------------------------------------------------
+// Lecture d'un modèle seul (sans scénario) et indicateurs
+// ------------------------------------------------------------------------------------------------
+
 /**
- * Tous les flux d'un modèle, de ses premières dates jusqu'à `fin` (incluse), quel que soit son
- * statut : la sélection (scénario actif, frontière J+180, Planifié / En exécution) appartient à
- * lib/strategieConsolidation.ts.
+ * Flux de trésorerie d'un modèle calculé seul (Activité actuelle sans scénario, ou scénario sur sa
+ * référence), de ses premières dates jusqu'à `fin` incluse, quel que soit son statut.
  */
-export function fluxDuModele(modele: ModeleStrategique, fin: Date): FluxStrategique[] {
-  const flux: FluxStrategique[] = [];
-  const parId = new Map(modele.lignes.map((l) => [l.id, l]));
-
-  for (const ligne of modele.lignes) {
-    if (ligne.mode === "calcule") {
-      const source = ligne.sourceId ? parId.get(ligne.sourceId) : undefined;
-      // Un seul niveau : une source calculée (ou absente) ne produit rien.
-      if (!source || source.mode === "calcule" || source.id === ligne.id || ligne.taux === null) continue;
-      for (const brut of fluxBrutsLigne(source, fin)) {
-        const montant = arrondirCentimes((brut.montant * ligne.taux) / 100);
-        if (montant !== 0) flux.push({ modeleId: modele.id, origineId: ligne.id, nature: ligne.direction, libelle: ligne.libelle, date: toISODate(brut.date), montant: signe(ligne.direction, montant) });
-      }
-      continue;
-    }
-    for (const brut of fluxBrutsLigne(ligne, fin)) {
-      flux.push({ modeleId: modele.id, origineId: ligne.id, nature: ligne.direction, libelle: ligne.libelle, date: toISODate(brut.date), montant: signe(ligne.direction, brut.montant) });
-    }
-  }
-
-  flux.push(...fluxBfr(modele, fin));
-  for (const emprunt of modele.emprunts) flux.push(...fluxEmprunt(modele, emprunt, fin));
-  return flux;
+export function fluxDuModele(modele: ModeleStrategique, fin: Date, reference: ResultatModele | null = null): FluxStrategique[] {
+  const borne = toISODate(fin);
+  return calculerModele(modele, { fin, reference }).flux.filter((f) => f.date <= borne);
 }
 
-/** Niveau de BFR du modèle à une date (BFR de départ + variations jusqu'à cette date incluse). */
+/** Niveau de BFR d'un résultat à une date (BFR de départ + variations jusqu'à cette date incluse). */
+export function niveauBfrResultat(resultat: ResultatModele, date: string): number {
+  if (!resultat.bfr) return 0;
+  const variations = resultat.bfr.variations.filter((v) => v.date <= date).reduce((acc, v) => acc - v.montant, 0);
+  return arrondirCentimes(resultat.bfr.depart + variations);
+}
+
+/** Niveau de BFR d'un modèle calculé seul. */
 export function niveauBfr(modele: ModeleStrategique, date: string): number {
-  const bfr = modele.bfr;
-  if (!bfr) return 0;
-  const ligne = modele.lignes.find((l) => l.id === bfr.sourceId);
-  if (!ligne) return 0;
-  const variations = fluxBfr(modele, parseDateISO(date)).reduce((acc, f) => acc - f.montant, 0);
-  return arrondirCentimes(bfrDepart(ligne, bfr) + variations);
+  return niveauBfrResultat(calculerModele(modele, { fin: parseDateISO(date) }), date);
 }
 
 /** Capital restant dû sur les emprunts du modèle à une date (0 avant versement). */
@@ -277,4 +765,49 @@ export function detteRestante(modele: ModeleStrategique, date: string): number {
 /** Le modèle porte-t-il au moins une hypothèse ? (Activité actuelle « configurée ».) */
 export function modeleRenseigne(modele: ModeleStrategique | undefined): boolean {
   return !!modele && (modele.lignes.length > 0 || modele.emprunts.length > 0);
+}
+
+/** Lignes dont dépend une ligne (sources, répartition), dans son modèle. */
+export function dependancesLigne(ligne: LigneStrategique, modele: ModeleStrategique): string[] {
+  const ids: string[] = [];
+  if (ligne.repartitionRef) ids.push(ligne.repartitionRef);
+  if (ligne.mode === "calcule" && ligne.sources && ligne.sources.perimetre === "modele") {
+    if (ligne.sources.type === "ca_total") ids.push(...modele.lignes.filter((l) => estLigneCa(l) && l.id !== ligne.id).map((l) => l.id));
+    else ids.push(...ligne.sources.ids);
+  }
+  return ids;
+}
+
+/** Premier cycle de dépendances du modèle, sous forme de libellés (A → B → A), ou null. */
+export function cycleDependances(modele: ModeleStrategique): string[] | null {
+  const parId = new Map(modele.lignes.map((l) => [l.id, l]));
+  const etat = new Map<string, "encours" | "fait">();
+  const pile: string[] = [];
+  let trouve: string[] | null = null;
+  const visiter = (id: string): boolean => {
+    if (etat.get(id) === "fait") return false;
+    if (etat.get(id) === "encours") {
+      trouve = [...pile.slice(pile.indexOf(id)), id];
+      return true;
+    }
+    const ligne = parId.get(id);
+    if (!ligne) return false;
+    etat.set(id, "encours");
+    pile.push(id);
+    // Une ligne de CA calculée sur le CA total dépend d'elle-même.
+    if (ligne.mode === "calcule" && ligne.sources?.perimetre === "modele" && ligne.sources.type === "ca_total" && estLigneCa(ligne)) {
+      trouve = [id, id];
+      return true;
+    }
+    for (const dep of dependancesLigne(ligne, modele)) if (visiter(dep)) return true;
+    pile.pop();
+    etat.set(id, "fait");
+    return false;
+  };
+  for (const ligne of modele.lignes) if (visiter(ligne.id)) break;
+  if (!trouve) return null;
+  return (trouve as string[]).map((id) => {
+    const l = parId.get(id);
+    return l?.libelle.trim() || "(sans libellé)";
+  });
 }

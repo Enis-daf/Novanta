@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { detteRestante, echeancierEmprunt, fluxDuModele, LigneStrategique, ModeleStrategique, niveauBfr } from "./strategieMoteur";
+import { detteRestante, echeancierEmprunt, fluxDuModele, LigneStrategique, ModeleStrategique, niveauBfr, SelectionSources } from "./strategieMoteur";
 import {
   analyserScenario,
   dateFrontiere,
@@ -15,7 +15,15 @@ import { parseDateISO } from "./dates";
 const FIN = parseDateISO("2032-12-31");
 
 function annuelle(id: string, direction: "entree" | "sortie", montants: Record<string, number>, extra: Partial<LigneStrategique> = {}): LigneStrategique {
-  return { id, direction, libelle: id, mode: "annuel", dateDebut: "2027-01-10", dateFin: null, montantsAnnuels: montants, ponderations: null, montant: null, sourceId: null, taux: null, ...extra };
+  return {
+    id, direction, libelle: id, mode: "annuel", nature: direction === "entree" ? "ca" : null, dateDebut: "2027-01-10", dateFin: null,
+    modeMontants: "saisie", montantsAnnuels: montants, croissance: null, ponderations: null, repartitionRef: null, montant: null,
+    sources: null, taux: null, decalage: "meme_periode", montantInitial: null, ...extra,
+  };
+}
+
+function sel(...ids: string[]): SelectionSources {
+  return { type: "lignes", ids, perimetre: "modele", inclureScenarios: false };
 }
 
 function modele(id: string, extra: Partial<ModeleStrategique> = {}): ModeleStrategique {
@@ -49,7 +57,7 @@ describe("C. ligne calculée B = A × x", () => {
     const m = modele("m", {
       lignes: [
         annuelle("ca", "entree", { "2027": 1_200_000 }),
-        { ...annuelle("cd", "sortie", {}), mode: "calcule", dateDebut: null, montantsAnnuels: null, sourceId: "ca", taux: 35 },
+        { ...annuelle("cd", "sortie", {}), mode: "calcule", dateDebut: null, montantsAnnuels: null, sources: sel("ca"), taux: 35 },
       ],
     });
     const couts = fluxDuModele(m, parseDateISO("2027-12-31")).filter((f) => f.origineId === "cd");
@@ -57,22 +65,25 @@ describe("C. ligne calculée B = A × x", () => {
     for (const f of couts) assert.equal(f.montant, -35_000);
   });
 
-  test("une source elle-même calculée ne produit rien (un seul niveau)", () => {
+  // Itération 2 : les dépendances forment un graphe sans cycle (plus limité à un niveau).
+  test("une source elle-même calculée est calculée d'abord (C = 10 % de B = 10 % du CA)", () => {
     const m = modele("m", {
       lignes: [
+        { ...annuelle("c", "sortie", {}), mode: "calcule", dateDebut: null, montantsAnnuels: null, sources: sel("b"), taux: 10 },
         annuelle("ca", "entree", { "2027": 1_200_000 }),
-        { ...annuelle("b", "sortie", {}), mode: "calcule", dateDebut: null, montantsAnnuels: null, sourceId: "ca", taux: 10 },
-        { ...annuelle("c", "sortie", {}), mode: "calcule", dateDebut: null, montantsAnnuels: null, sourceId: "b", taux: 10 },
+        { ...annuelle("b", "sortie", {}), mode: "calcule", dateDebut: null, montantsAnnuels: null, sources: sel("ca"), taux: 10 },
       ],
     });
-    assert.equal(fluxDuModele(m, FIN).filter((f) => f.origineId === "c").length, 0);
+    const c = fluxDuModele(m, parseDateISO("2027-12-31")).filter((f) => f.origineId === "c");
+    assert.equal(c.length, 12);
+    assert.equal(somme(c), -12_000);
   });
 });
 
 describe("D / E. BFR", () => {
   const m = modele("m", {
     lignes: [annuelle("ca", "entree", { "2027": 1_000_000, "2028": 1_500_000, "2029": 1_000_000 })],
-    bfr: { sourceId: "ca", taux: 10, initial: 0 },
+    bfr: { sources: sel("ca"), taux: 10, initial: 0 },
   });
   const bfr = fluxDuModele(m, FIN).filter((f) => f.nature === "bfr");
 
@@ -96,7 +107,7 @@ describe("D / E. BFR", () => {
   });
 
   test("BFR initial null = constaté au même taux : pas de consommation sans croissance", () => {
-    const existant = modele("a", { type: "activite", lignes: [annuelle("ca", "entree", { "2027": 1_000_000 })], bfr: { sourceId: "ca", taux: 12, initial: null } });
+    const existant = modele("a", { type: "activite", lignes: [annuelle("ca", "entree", { "2027": 1_000_000 })], bfr: { sources: sel("ca"), taux: 12, initial: null } });
     assert.equal(somme(fluxDuModele(existant, parseDateISO("2027-12-31")).filter((f) => f.nature === "bfr")), 0);
     assert.equal(niveauBfr(existant, "2027-12-31"), 120_000);
   });
@@ -256,7 +267,7 @@ describe("KPIs consolidés", () => {
   test("point bas, besoin de financement, CA final, BFR et dette", () => {
     const m = modele("m", {
       lignes: [annuelle("ca", "entree", { "2027": 1_200_000 }), fluxMensuel("charges", 150_000)],
-      bfr: { sourceId: "ca", taux: 10, initial: 0 },
+      bfr: { sources: sel("ca"), taux: 10, initial: 0 },
       emprunts: [{ id: "e", libelle: "E", montant: 100_000, dateVersement: "2027-01-10", tauxAnnuel: 0, dureeMois: 10, differeMois: 0 }],
     });
     const p = projectionStrategique({ soldeInitial: 0, dateDepart: DEPART, horizonMois: 12, fluxTactiques: [], modeles: [m] });

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { accesStrategie } from "@/lib/strategieAcces";
 import { chargerModeles, enregistrerModele, estTableAbsente } from "@/lib/strategieRepository";
-import { validerModele } from "@/lib/strategieApi";
+import { referencesActiviteRompues, validerModele } from "@/lib/strategieApi";
 
 // Scénarios stratégiques (offre Pilotage) : Activité actuelle et scénarios de la société. Offre
 // revérifiée à chaque appel ; lecture et écriture avec le client de l'utilisateur (RLS : sa propre
@@ -33,9 +33,16 @@ export async function PUT(req: NextRequest) {
   } catch {
     return NextResponse.json({ error: "Requête invalide." }, { status: 400 });
   }
-  const validation = validerModele(corps);
-  if (!validation.ok) return NextResponse.json({ error: validation.erreur }, { status: 400 });
   try {
+    // Modèles enregistrés : sources des scénarios (lignes de l'Activité actuelle) et lignes de
+    // l'Activité actuelle encore utilisées par un scénario.
+    const existants = await chargerModeles(acces.supabase, acces.companyId);
+    const validation = validerModele(corps, existants.find((m) => m.type === "activite") ?? null);
+    if (!validation.ok) return NextResponse.json({ error: validation.erreur }, { status: 400 });
+    if (validation.valeur.type === "activite") {
+      const rompue = referencesActiviteRompues(validation.valeur, existants);
+      if (rompue) return NextResponse.json({ error: rompue }, { status: 409 });
+    }
     await enregistrerModele(acces.supabase, acces.companyId, validation.valeur);
     return NextResponse.json({ ok: true });
   } catch (erreur) {

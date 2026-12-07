@@ -1,5 +1,17 @@
 import { ajouterJours, estDateValide, parseDateISO, toISODate } from "./dates";
-import { detteRestante, fluxDuModele, FluxStrategique, ModeleStrategique, modeleRenseigne, niveauBfr, StatutScenario } from "./strategieMoteur";
+import {
+  ApportsScenarios,
+  Anomalie,
+  calculerModele,
+  detteRestante,
+  FluxStrategique,
+  ModeleStrategique,
+  modeleRenseigne,
+  niveauBfrResultat,
+  ResultatModele,
+  Serie,
+  StatutScenario,
+} from "./strategieMoteur";
 
 // Consolidation tactique / stratégique. SEUL endroit qui décide quels flux comptent, et d'où ils
 // viennent : la courbe et les KPIs stratégiques, la fiche scénario et le cockpit tactique (90 / 180
@@ -37,6 +49,12 @@ export type SourceRetenue = "tactique" | "modele" | "aucune";
  * « TACTIQUE » : les données de Futur font foi, les flux du modèle sont neutralisés. Les données
  * de Futur ne sont comptées qu'une fois, dans la fenêtre tactique, quel que soit le nombre de
  * composantes qui s'y réfèrent.
+ *
+ * Effets induits (décision d'Enis, 2026-12-07) : un scénario PLANIFIÉ n'est pas dans Futur, ni son
+ * CA ni les charges et le BFR qu'il induit sur l'Activité actuelle (lignes calculées sur le CA).
+ * Dans la fenêtre tactique, l'Activité actuelle contribue donc pour ces seuls effets induits :
+ * (Activité consolidée avec les scénarios planifiés) − (Activité de référence). Ceux d'un scénario
+ * EN EXÉCUTION sont déjà dans Futur et restent neutralisés.
  */
 export function sourceRetenue(composante: Composante, fenetre: Fenetre): SourceRetenue {
   if (composante.type === "activite") return fenetre === "tactique" ? "tactique" : "modele";
@@ -57,25 +75,114 @@ export interface OptionsRetenue {
   modeleCompletId?: string;
 }
 
-/** Flux de modèles retenus par la matrice entre dateDepart et fin (incluses). */
-export function fluxModelesRetenus(modeles: ModeleStrategique[], dateDepart: string, fin: string, options: OptionsRetenue = {}): FluxStrategique[] {
+function contribue(modele: ModeleStrategique, options: OptionsRetenue): boolean {
+  if (modele.id === options.exclureModeleId) return false;
+  return modele.type === "activite" || modele.actif || modele.id === options.modeleCompletId;
+}
+
+export interface ResultatEntreprise {
+  activite: ResultatModele | null; // consolidée (variations de CA des scénarios actifs intégrées)
+  activiteReference: ResultatModele | null; // sans aucun scénario
+  scenarios: Map<string, ResultatModele>; // scénarios contributeurs
+  // Effets induits sur l'Activité actuelle par les seuls scénarios planifiés (flux de la consolidée
+  // « planifiés » moins ceux de la référence) : ce que l'Activité actuelle apporte en fenêtre tactique.
+  induitsPlanifies: FluxStrategique[];
+  anomalies: Anomalie[];
+}
+
+/**
+ * Calcul économique de l'entreprise, dans l'ordre :
+ *  1. Activité actuelle de RÉFÉRENCE (aucun scénario) ;
+ *  2. chaque scénario contributeur, sur sa propre base et sur la référence — jamais sur un total qui
+ *     contient déjà sa propre variation, d'où l'indépendance des scénarios entre eux et vis-à-vis de
+ *     l'ordre d'activation ;
+ *  3. Activité actuelle CONSOLIDÉE : CA de référence + variations de CA des scénarios ; les dépenses
+ *     et le BFR calculés sur le CA total suivent toujours, ceux calculés sur une sélection de lignes
+ *     seulement si l'option est cochée (et seulement pour les variations attribuables à ces lignes).
+ * Contributeurs : Activité actuelle et scénarios actifs, moins `exclureModeleId`, plus `modeleCompletId`.
+ */
+export function calculerEntreprise(modeles: ModeleStrategique[], fin: string, options: OptionsRetenue = {}): ResultatEntreprise {
   const borne = parseDateISO(fin);
-  const retenus: FluxStrategique[] = [];
+  const activite = modeles.find((m) => m.type === "activite") ?? null;
+  const reference = activite ? calculerModele(activite, { fin: borne }) : null;
+  const scenarios = new Map<string, ResultatModele>();
+  const apports: ApportsScenarios = { parLigne: new Map(), horsLigne: [] };
+  const apportsPlanifies: ApportsScenarios = { parLigne: new Map(), horsLigne: [] };
+  let tousPlanifies = true;
   for (const modele of modeles) {
-    if (modele.id === options.exclureModeleId) continue;
-    const composante: Composante = modele.id === options.modeleCompletId ? { type: "scenario", actif: true, statut: "planifie" } : composanteDe(modele);
-    for (const flux of fluxDuModele(modele, borne)) {
+    if (modele.type !== "scenario" || !contribue(modele, options)) continue;
+    const resultat = calculerModele(modele, { fin: borne, reference });
+    scenarios.set(modele.id, resultat);
+    const composante = composanteRetenue(modele, options);
+    const planifie = composante.type === "scenario" && composante.statut === "planifie";
+    tousPlanifies &&= planifie;
+    for (const cible of planifie ? [apports, apportsPlanifies] : [apports]) {
+      for (const [id, serie] of resultat.attributions) cible.parLigne.set(id, [...(cible.parLigne.get(id) ?? []), serie]);
+      if (resultat.horsLigne.points.length > 0) cible.horsLigne.push(resultat.horsLigne);
+    }
+  }
+  const consolidee = activite ? calculerModele(activite, { fin: borne, reference, apports }) : null;
+  const aucunPlanifie = apportsPlanifies.parLigne.size === 0 && apportsPlanifies.horsLigne.length === 0;
+  const consolideePlanifies = !activite || aucunPlanifie ? null : tousPlanifies ? consolidee : calculerModele(activite, { fin: borne, reference, apports: apportsPlanifies });
+  return {
+    activite: consolidee,
+    activiteReference: reference,
+    scenarios,
+    induitsPlanifies: reference && consolideePlanifies ? ecartFlux(consolideePlanifies.flux, reference.flux) : [],
+    anomalies: [...(consolidee?.anomalies ?? []), ...[...scenarios.values()].flatMap((r) => r.anomalies)],
+  };
+}
+
+/** Flux de `avec` moins flux de `sans`, par origine, nature et date (écarts nuls omis). */
+function ecartFlux(avec: FluxStrategique[], sans: FluxStrategique[]): FluxStrategique[] {
+  const ecarts = new Map<string, FluxStrategique>();
+  const cumuler = (flux: FluxStrategique[], signe: number) => {
+    for (const f of flux) {
+      const cle = `${f.origineId}|${f.nature}|${f.date}`;
+      const courant = ecarts.get(cle);
+      if (courant) courant.montant += signe * f.montant;
+      else ecarts.set(cle, { ...f, montant: signe * f.montant });
+    }
+  };
+  cumuler(avec, 1);
+  cumuler(sans, -1);
+  return [...ecarts.values()].map((f) => ({ ...f, montant: arrondir(f.montant) })).filter((f) => f.montant !== 0);
+}
+
+function resultatsContributeurs(entreprise: ResultatEntreprise): ResultatModele[] {
+  return [...(entreprise.activite ? [entreprise.activite] : []), ...entreprise.scenarios.values()];
+}
+
+/** Flux de modèles retenus par la matrice entre dateDepart et fin (incluses). */
+export function fluxModelesRetenus(modeles: ModeleStrategique[], dateDepart: string, fin: string, options: OptionsRetenue = {}, entreprise?: ResultatEntreprise): FluxStrategique[] {
+  const calcul = entreprise ?? calculerEntreprise(modeles, fin, options);
+  const retenus: FluxStrategique[] = [];
+  for (const resultat of resultatsContributeurs(calcul)) {
+    const composante = composanteRetenue(resultat.modele, options);
+    for (const flux of resultat.flux) {
       if (flux.date < dateDepart || flux.date > fin) continue;
       if (sourceRetenue(composante, fenetreDe(flux.date, dateDepart)) === "modele") retenus.push(flux);
     }
   }
+  // Fenêtre tactique : l'Activité actuelle est dans Futur, pas les effets qu'y induisent les
+  // scénarios planifiés (voir la matrice).
+  for (const flux of calcul.induitsPlanifies) {
+    if (flux.date < dateDepart || flux.date > fin) continue;
+    if (fenetreDe(flux.date, dateDepart) === "tactique") retenus.push(flux);
+  }
   return retenus;
+}
+
+/** Composante d'un modèle pour la matrice : le scénario analysé en modèle complet compte comme planifié. */
+function composanteRetenue(modele: ModeleStrategique, options: OptionsRetenue): Composante {
+  return modele.id === options.modeleCompletId ? { type: "scenario", actif: true, statut: "planifie" } : composanteDe(modele);
 }
 
 /**
  * Flux de scénarios ajoutés au cockpit tactique (90 / 180 jours) : la même matrice, sur la fenêtre
  * du cockpit. L'Activité actuelle et les scénarios En exécution y sont « tactique » (donc absents :
- * Futur fait foi) ; seuls les scénarios actifs Planifiés y contribuent.
+ * Futur fait foi) ; seuls les scénarios actifs Planifiés y contribuent, avec les effets qu'ils
+ * induisent sur l'Activité actuelle (charges et BFR calculés sur le CA).
  */
 export function fluxScenariosCockpit(modeles: ModeleStrategique[], dateDepart: string, horizonJours: number): FluxStrategique[] {
   if (!estDateValide(dateDepart)) return [];
@@ -117,6 +224,8 @@ export interface ProjectionStrategique {
   // Activité actuelle absente ou vide : au-delà de J+180, l'entreprise n'est représentée que par
   // ses scénarios — à signaler, jamais à masquer.
   activiteRenseignee: boolean;
+  anomalies: Anomalie[];
+  entreprise: ResultatEntreprise;
 }
 
 export interface ParametresProjectionStrategique {
@@ -153,10 +262,6 @@ function arrondir(montant: number): number {
   return Math.round(montant * 100) / 100;
 }
 
-function modelesContributeurs(modeles: ModeleStrategique[], options: OptionsRetenue): ModeleStrategique[] {
-  return modeles.filter((m) => m.id !== options.exclureModeleId && (m.type === "activite" || m.actif || m.id === options.modeleCompletId));
-}
-
 export function projectionStrategique(params: ParametresProjectionStrategique): ProjectionStrategique {
   const { soldeInitial, dateDepart, horizonMois, fluxTactiques, modeles, options = {} } = params;
   const frontiere = dateFrontiere(dateDepart);
@@ -168,8 +273,9 @@ export function projectionStrategique(params: ParametresProjectionStrategique): 
     if (flux.date < dateDepart || flux.date > frontiere || flux.date > fin) continue;
     tactiqueParMois.set(cleMois(flux.date), (tactiqueParMois.get(cleMois(flux.date)) ?? 0) + flux.montant);
   }
+  const entreprise = calculerEntreprise(modeles, fin, options);
   const modelesParMois = new Map<string, number>();
-  for (const flux of fluxModelesRetenus(modeles, dateDepart, fin, options)) {
+  for (const flux of fluxModelesRetenus(modeles, dateDepart, fin, options, entreprise)) {
     modelesParMois.set(cleMois(flux.date), (modelesParMois.get(cleMois(flux.date)) ?? 0) + flux.montant);
   }
 
@@ -184,14 +290,15 @@ export function projectionStrategique(params: ParametresProjectionStrategique): 
   let pointBas = mois[0];
   for (const m of mois) if (m.soldeFin < pointBas.soldeFin) pointBas = m;
 
-  // Indicateurs économiques (CA, BFR, dette) : lus sur les modèles contributeurs, quelle que soit la
-  // source de trésorerie retenue dans la fenêtre tactique.
-  const contributeurs = modelesContributeurs(modeles, options);
+  // Indicateurs économiques (CA consolidé, BFR, dette) : lus sur les modèles contributeurs, quelle
+  // que soit la source de trésorerie retenue dans la fenêtre tactique. CA = lignes de chiffre
+  // d'affaires seulement (ni financements, ni autres entrées).
+  const contributeurs = resultatsContributeurs(entreprise);
   const debutDerniereAnnee = grille[Math.max(0, grille.length - 12)].cle + "-01";
   let caAnnuelFinal = 0;
-  for (const modele of contributeurs) {
-    for (const flux of fluxDuModele(modele, parseDateISO(fin))) {
-      if (flux.nature === "entree" && flux.date >= debutDerniereAnnee && flux.date <= fin) caAnnuelFinal += flux.montant;
+  for (const resultat of contributeurs) {
+    for (const flux of resultat.flux) {
+      if (flux.ca && flux.date >= debutDerniereAnnee && flux.date <= fin) caAnnuelFinal += flux.montant;
     }
   }
 
@@ -199,14 +306,16 @@ export function projectionStrategique(params: ParametresProjectionStrategique): 
     mois,
     frontiere,
     activiteRenseignee: modeleRenseigne(modeles.find((m) => m.type === "activite")),
+    anomalies: entreprise.anomalies,
+    entreprise,
     kpis: {
       tresorerieMin: pointBas.soldeFin,
       moisPointBas: pointBas.cle,
       besoinFinancementMax: Math.max(0, -pointBas.soldeFin),
       tresorerieFin: mois[mois.length - 1].soldeFin,
       caAnnuelFinal: arrondir(caAnnuelFinal),
-      bfrFinal: arrondir(contributeurs.reduce((acc, m) => acc + niveauBfr(m, fin), 0)),
-      detteRestante: arrondir(contributeurs.reduce((acc, m) => acc + detteRestante(m, fin), 0)),
+      bfrFinal: arrondir(contributeurs.reduce((acc, r) => acc + niveauBfrResultat(r, fin), 0)),
+      detteRestante: arrondir(contributeurs.reduce((acc, r) => acc + detteRestante(r.modele, fin), 0)),
     },
   };
 }
@@ -223,6 +332,60 @@ export interface AnalyseScenario {
     detteRestante: number;
     moisRetour: string | null; // premier mois après le creux où l'impact cumulé redevient ≥ 0
   };
+  impactEconomique: ImpactEconomique;
+}
+
+export type RubriqueImpact =
+  | "caAdditionnel"
+  | "autresEntrees"
+  | "entreesExistantes"
+  | "chargesExistantes"
+  | "chargesSpecifiques"
+  | "bfr"
+  | "financement";
+
+/**
+ * Décomposition de l'impact du scénario (avec − sans), par année, en trésorerie (+ encaissement,
+ * − décaissement), sur les flux retenus par la matrice : la somme des rubriques est l'impact cumulé
+ * de la courbe. Le scénario y est compté en modèle complet (comme planifié) : ses effets indirects
+ * (charges et BFR de l'Activité actuelle) comptent dès son démarrage, comme son CA.
+ */
+export interface ImpactEconomique {
+  annees: string[];
+  rubriques: Record<RubriqueImpact, Record<string, number>>;
+  totaux: Record<string, number>;
+}
+
+const RUBRIQUES: RubriqueImpact[] = ["caAdditionnel", "autresEntrees", "entreesExistantes", "chargesExistantes", "chargesSpecifiques", "bfr", "financement"];
+
+function rubriqueDe(flux: FluxStrategique, scenarioId: string): RubriqueImpact | null {
+  const duScenario = flux.modeleId === scenarioId;
+  if (flux.nature === "bfr") return "bfr";
+  if (flux.nature === "emprunt_versement" || flux.nature === "emprunt_capital" || flux.nature === "emprunt_interets") return duScenario ? "financement" : null;
+  if (flux.nature === "entree") return duScenario ? (flux.ca ? "caAdditionnel" : "autresEntrees") : "entreesExistantes";
+  return duScenario ? "chargesSpecifiques" : "chargesExistantes";
+}
+
+function impactEconomique(avec: ProjectionStrategique, sans: ProjectionStrategique, params: Omit<ParametresProjectionStrategique, "options">, scenarioId: string): ImpactEconomique {
+  const fin = avec.mois[avec.mois.length - 1].fin;
+  const annees = [...new Set(avec.mois.map((m) => m.cle.slice(0, 4)))];
+  const rubriques = Object.fromEntries(RUBRIQUES.map((r) => [r, Object.fromEntries(annees.map((a) => [a, 0]))])) as Record<RubriqueImpact, Record<string, number>>;
+  const cumuler = (flux: FluxStrategique[], signe: number) => {
+    for (const f of flux) {
+      const rubrique = rubriqueDe(f, scenarioId);
+      const annee = f.date.slice(0, 4);
+      if (!rubrique || !(annee in rubriques[rubrique])) continue;
+      rubriques[rubrique][annee] += signe * f.montant;
+    }
+  };
+  cumuler(fluxModelesRetenus(params.modeles, params.dateDepart, fin, { modeleCompletId: scenarioId }, avec.entreprise), 1);
+  cumuler(fluxModelesRetenus(params.modeles, params.dateDepart, fin, { exclureModeleId: scenarioId }, sans.entreprise), -1);
+  const totaux: Record<string, number> = {};
+  for (const annee of annees) {
+    for (const r of RUBRIQUES) rubriques[r][annee] = arrondir(rubriques[r][annee]);
+    totaux[annee] = arrondir(RUBRIQUES.reduce((acc, r) => acc + rubriques[r][annee], 0));
+  }
+  return { annees, rubriques, totaux };
 }
 
 /** Analyse marginale d'un scénario : AVEC − SANS, où SANS garde les autres scénarios actifs. */
@@ -257,5 +420,6 @@ export function analyserScenario(params: Omit<ParametresProjectionStrategique, "
       detteRestante: scenario ? detteRestante(scenario, fin) : 0,
       moisRetour: retour?.cle ?? null,
     },
+    impactEconomique: impactEconomique(avec, sans, params, scenarioId),
   };
 }

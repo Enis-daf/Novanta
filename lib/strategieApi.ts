@@ -1,6 +1,7 @@
 import { estDateValide, parseDateISO } from "./dates";
 import { NOMBRE_MOIS, totalDansTolerance, totalPonderations } from "./saisonnalite";
-import type { BfrStrategique, EmpruntStrategique, LigneStrategique, ModeleStrategique } from "./strategieMoteur";
+import { aRepartition, cycleDependances, montantsCroissance } from "./strategieMoteur";
+import type { BfrStrategique, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
 
 // Conversion base <-> moteur et validation des documents envoyés par le navigateur
 // (supabase/migrations/20261124_strategic_scenarios.sql). Une valeur douteuse lue en base est
@@ -28,6 +29,48 @@ export function dateAncrageValide(date: unknown): date is string {
   return typeof date === "string" && estDateValide(date) && parseDateISO(date).getDate() <= 28;
 }
 
+const DECALAGES = { same_period: "meme_periode", next_year: "annee_suivante", recurring: "recurrent" } as const;
+const DECALAGES_BASE = { meme_periode: "same_period", annee_suivante: "next_year", recurrent: "recurring" } as const;
+
+function versSelection(v: unknown): SelectionSources | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Row;
+  const type = o.kind === "revenue_total" ? "ca_total" : o.kind === "lines" ? "lignes" : null;
+  if (!type) return null;
+  const ids = Array.isArray(o.ids) ? (o.ids as unknown[]).filter((id): id is string => typeof id === "string") : [];
+  return { type, ids: type === "lignes" ? ids : [], perimetre: o.scope === "base" ? "activite" : "modele", inclureScenarios: o.include_scenarios === true };
+}
+
+function versSelectionBase(sel: SelectionSources): Row {
+  return {
+    kind: sel.type === "ca_total" ? "revenue_total" : "lines",
+    ids: sel.type === "lignes" ? sel.ids : [],
+    scope: sel.perimetre === "activite" ? "base" : "model",
+    include_scenarios: sel.inclureScenarios,
+  };
+}
+
+/** Ancienne source unique (source_line_id) : sélection d'une ligne du modèle, sans option. */
+export function selectionLigne(id: string): SelectionSources {
+  return { type: "lignes", ids: [id], perimetre: "modele", inclureScenarios: false };
+}
+
+function versCroissance(v: unknown): Croissance | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Row;
+  const anneeReference = nombre(o.reference_year);
+  const montantReference = nombre(o.reference_amount);
+  if (anneeReference === null || montantReference === null) return null;
+  const taux: Record<string, number> = {};
+  if (o.rates && typeof o.rates === "object") {
+    for (const [annee, valeur] of Object.entries(o.rates as Row)) {
+      const n = nombre(valeur);
+      if (n !== null) taux[annee] = n;
+    }
+  }
+  return { anneeReference, montantReference, mode: o.mode === "fixed_base" ? "base_fixe" : "composee", taux };
+}
+
 export function versLigne(row: Row): LigneStrategique | null {
   const id = texte(row.id);
   const mode = row.mode === "annual" ? "annuel" : row.mode === "calculated" ? "calcule" : row.mode === "one_off" ? "ponctuel" : null;
@@ -41,18 +84,28 @@ export function versLigne(row: Row): LigneStrategique | null {
     }
   }
   const ponderations = Array.isArray(row.weights) ? (row.weights as unknown[]).map((p) => nombre(p) ?? 0) : null;
+  const decalage = DECALAGES[row.lag as keyof typeof DECALAGES] ?? "meme_periode";
+  const reparti = mode === "annuel" || (mode === "calcule" && decalage !== "meme_periode");
+  const ancienneSource = texte(row.source_line_id);
+  const croissance = versCroissance(row.growth);
   return {
     id,
     direction,
     libelle: texte(row.label) ?? "",
     mode,
+    nature: direction === "entree" ? (row.nature === "other" ? "autre" : row.nature === "revenue" ? "ca" : null) : null,
     dateDebut: texte(row.start_date),
     dateFin: texte(row.end_date),
+    modeMontants: mode === "annuel" && row.amount_mode === "growth" && croissance ? "croissance" : "saisie",
     montantsAnnuels: mode === "annuel" ? montantsAnnuels : null,
-    ponderations: mode === "annuel" ? ponderations : null,
+    croissance: mode === "annuel" ? croissance : null,
+    ponderations: reparti ? ponderations : null,
+    repartitionRef: reparti ? texte(row.weights_ref) : null,
     montant: nombre(row.amount),
-    sourceId: texte(row.source_line_id),
+    sources: mode === "calcule" ? versSelection(row.sources) ?? (ancienneSource ? selectionLigne(ancienneSource) : null) : null,
     taux: nombre(row.rate),
+    decalage: mode === "calcule" ? decalage : "meme_periode",
+    montantInitial: mode === "calcule" && decalage === "recurrent" ? nombre(row.initial_amount) : null,
   };
 }
 
@@ -70,9 +123,9 @@ export function versModele(row: Row, lignes: Row[], emprunts: Row[]): ModeleStra
   const id = texte(row.id);
   const type = row.kind === "base" ? "activite" : row.kind === "project" ? "scenario" : null;
   if (!id || !type) return null;
-  const sourceBfr = texte(row.bfr_source_line_id);
+  const sourceBfr = versSelection(row.bfr_sources) ?? (texte(row.bfr_source_line_id) ? selectionLigne(texte(row.bfr_source_line_id)!) : null);
   const tauxBfr = nombre(row.bfr_rate);
-  const bfr: BfrStrategique | null = sourceBfr && tauxBfr !== null ? { sourceId: sourceBfr, taux: tauxBfr, initial: nombre(row.bfr_initial) } : null;
+  const bfr: BfrStrategique | null = sourceBfr && tauxBfr !== null ? { sources: { ...sourceBfr, perimetre: "modele" }, taux: tauxBfr, initial: nombre(row.bfr_initial) } : null;
   const parPosition = (a: Row, b: Row) => (nombre(a.position) ?? 0) - (nombre(b.position) ?? 0);
   return {
     id,
@@ -88,7 +141,7 @@ export function versModele(row: Row, lignes: Row[], emprunts: Row[]): ModeleStra
 }
 
 /** Document envoyé à strategie_enregistrer_modele (format base). */
-export function versDocument(modele: ModeleStrategique): Row {
+export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_MAX): Row {
   return {
     id: modele.id,
     kind: modele.type === "activite" ? "base" : "project",
@@ -96,23 +149,37 @@ export function versDocument(modele: ModeleStrategique): Row {
     active: modele.type === "activite" ? true : modele.actif,
     status: modele.type === "activite" ? "planned" : modele.statut === "en_execution" ? "executing" : "planned",
     position: modele.position,
-    bfr_source_line_id: modele.bfr?.sourceId ?? null,
+    bfr_sources: modele.bfr ? versSelectionBase({ ...modele.bfr.sources, perimetre: "modele" }) : null,
     bfr_rate: modele.bfr?.taux ?? null,
     bfr_initial: modele.bfr?.initial ?? null,
-    lines: modele.lignes.map((l, position) => ({
-      id: l.id,
-      direction: l.direction === "entree" ? "in" : "out",
-      label: l.libelle.trim(),
-      mode: l.mode === "annuel" ? "annual" : l.mode === "calcule" ? "calculated" : "one_off",
-      start_date: l.mode === "calcule" ? null : l.dateDebut,
-      end_date: l.mode === "annuel" ? l.dateFin : null,
-      annual_amounts: l.mode === "annuel" ? l.montantsAnnuels ?? {} : null,
-      weights: l.mode === "annuel" ? l.ponderations : null,
-      amount: l.mode === "ponctuel" ? l.montant : null,
-      source_line_id: l.mode === "calcule" ? l.sourceId : null,
-      rate: l.mode === "calcule" ? l.taux : null,
-      position,
-    })),
+    lines: modele.lignes.map((l, position) => {
+      const reparti = aRepartition(l);
+      const croissance = l.mode === "annuel" && l.modeMontants === "croissance" && l.croissance ? l.croissance : null;
+      return {
+        id: l.id,
+        direction: l.direction === "entree" ? "in" : "out",
+        label: l.libelle.trim(),
+        mode: l.mode === "annuel" ? "annual" : l.mode === "calcule" ? "calculated" : "one_off",
+        nature: l.direction === "entree" ? (l.nature === "autre" ? "other" : "revenue") : null,
+        start_date: reparti || l.mode === "ponctuel" ? l.dateDebut : null,
+        end_date: reparti ? l.dateFin : null,
+        amount_mode: croissance ? "growth" : "manual",
+        // Croissance : les montants calculés sont aussi conservés (lisibles sans le moteur).
+        annual_amounts: l.mode === "annuel" ? (croissance ? montantsCroissance(croissance, Math.min(anneeFinSaisie, croissance.anneeReference + 10)) : l.montantsAnnuels ?? {}) : null,
+        growth: croissance
+          ? { reference_year: croissance.anneeReference, reference_amount: croissance.montantReference, mode: croissance.mode === "base_fixe" ? "fixed_base" : "compound", rates: croissance.taux }
+          : null,
+        weights: reparti && !l.repartitionRef ? l.ponderations : null,
+        weights_ref: reparti ? l.repartitionRef : null,
+        amount: l.mode === "ponctuel" ? l.montant : null,
+        source_line_id: null,
+        sources: l.mode === "calcule" && l.sources ? versSelectionBase(l.sources) : null,
+        rate: l.mode === "calcule" ? l.taux : null,
+        lag: l.mode === "calcule" ? DECALAGES_BASE[l.decalage] : "same_period",
+        initial_amount: l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial ?? 0 : null,
+        position,
+      };
+    }),
     loans: modele.emprunts.map((e, position) => ({
       id: e.id,
       label: e.libelle.trim(),
@@ -130,11 +197,70 @@ function libelleValide(v: unknown): v is string {
   return typeof v === "string" && v.trim().length >= 1 && v.trim().length <= LONGUEUR_LIBELLE_MAX;
 }
 
+function fini(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+const MONTANT_MAX = 1e12;
+
+/**
+ * Montants signés : un SCÉNARIO exprime des variations (baisse de CA, économie de dépense) et
+ * accepte donc des montants et coefficients négatifs. L'Activité actuelle décrit l'entreprise telle
+ * qu'elle est : montants positifs. Le principal d'un emprunt reste toujours strictement positif.
+ */
+function montantValide(v: unknown, signeAutorise: boolean): v is number {
+  return fini(v) && Math.abs(v) <= MONTANT_MAX && (signeAutorise || v >= 0);
+}
+
+function validerSelection(
+  sel: unknown,
+  ligneId: string | null,
+  nom: string,
+  m: ModeleStrategique,
+  activite: ModeleStrategique | null,
+  autoriserActivite: boolean
+): { ok: true; valeur: SelectionSources } | { ok: false; erreur: string } {
+  if (!sel || typeof sel !== "object") return { ok: false, erreur: `${nom} : choisissez la base de calcul.` };
+  const s = sel as SelectionSources;
+  if (s.type !== "lignes" && s.type !== "ca_total") return { ok: false, erreur: `${nom} : base de calcul invalide.` };
+  if (s.perimetre !== "modele" && s.perimetre !== "activite") return { ok: false, erreur: `${nom} : base de calcul invalide.` };
+  if (s.perimetre === "activite" && (!autoriserActivite || m.type !== "scenario")) return { ok: false, erreur: `${nom} : seule une ligne de scénario peut se calculer sur l'Activité actuelle.` };
+  if (s.perimetre === "activite" && !activite) return { ok: false, erreur: `${nom} : renseignez d'abord l'Activité actuelle.` };
+  const ids = s.type === "lignes" ? (Array.isArray(s.ids) ? s.ids : null) : [];
+  if (!ids || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) return { ok: false, erreur: `${nom} : base de calcul invalide.` };
+  if (s.type === "lignes" && ids.length === 0) return { ok: false, erreur: `${nom} : cochez au moins une ligne de base.` };
+  const lignes = s.perimetre === "activite" ? activite!.lignes : m.lignes;
+  for (const id of ids) {
+    if (id === ligneId) return { ok: false, erreur: `${nom} : une ligne ne peut pas être sa propre base.` };
+    if (!lignes.some((l) => l.id === id)) return { ok: false, erreur: `${nom} : une ligne de base est introuvable.` };
+  }
+  // L'option n'a de sens que pour l'Activité actuelle, sur une sélection de lignes (le CA total
+  // inclut toujours les scénarios actifs).
+  const inclureScenarios = m.type === "activite" && s.type === "lignes" && s.inclureScenarios === true;
+  return { ok: true, valeur: { type: s.type, ids: [...ids], perimetre: s.perimetre, inclureScenarios } };
+}
+
+function validerRepartition(l: LigneStrategique, nom: string, m: ModeleStrategique): string | null {
+  if (l.ponderations !== null && l.repartitionRef) return `${nom} : choisissez une seule répartition.`;
+  if (l.repartitionRef) {
+    const ref = m.lignes.find((x) => x.id === l.repartitionRef);
+    if (!ref || ref.id === l.id) return `${nom} : la ligne de référence de la répartition est introuvable.`;
+    if (!aRepartition(ref)) return `${nom} : la ligne de référence n'a pas de répartition mensuelle.`;
+  } else if (l.ponderations !== null) {
+    if (!Array.isArray(l.ponderations) || l.ponderations.length !== NOMBRE_MOIS || l.ponderations.some((p) => typeof p !== "number" || !Number.isFinite(p) || p < 0)) {
+      return `${nom} : saisonnalité invalide (12 poids positifs).`;
+    }
+    if (!totalDansTolerance(totalPonderations(l.ponderations))) return `${nom} : la saisonnalité doit totaliser 100 %.`;
+  }
+  return null;
+}
+
 /**
  * Valide un modèle complet envoyé par le navigateur. Renvoie la première erreur, formulée pour
- * l'utilisateur. Mêmes règles que les contraintes de la base, vérifiées avant l'appel.
+ * l'utilisateur. Mêmes règles que les contraintes de la base, vérifiées avant l'appel. `activite` :
+ * l'Activité actuelle enregistrée (sources des scénarios).
  */
-export function validerModele(corps: unknown): { ok: true; valeur: ModeleStrategique } | { ok: false; erreur: string } {
+export function validerModele(corps: unknown, activite: ModeleStrategique | null = null): { ok: true; valeur: ModeleStrategique } | { ok: false; erreur: string } {
   if (!corps || typeof corps !== "object") return { ok: false, erreur: "Modèle invalide." };
   const m = corps as ModeleStrategique;
   if (typeof m.id !== "string" || !UUID.test(m.id)) return { ok: false, erreur: "Identifiant de modèle invalide." };
@@ -144,50 +270,85 @@ export function validerModele(corps: unknown): { ok: true; valeur: ModeleStrateg
   if (m.statut !== "planifie" && m.statut !== "en_execution") return { ok: false, erreur: "Statut invalide." };
   if (!Array.isArray(m.lignes) || !Array.isArray(m.emprunts)) return { ok: false, erreur: "Modèle invalide." };
   if (m.lignes.length > 100 || m.emprunts.length > 20) return { ok: false, erreur: "Trop de lignes." };
+  const signe = m.type === "scenario";
+  const activiteRef = activite && activite.id !== m.id ? activite : null;
 
   const ids = new Set<string>();
   for (const l of m.lignes) {
     if (!l || typeof l.id !== "string" || !UUID.test(l.id) || ids.has(l.id)) return { ok: false, erreur: "Identifiant de ligne invalide." };
     ids.add(l.id);
   }
-  const parId = new Map(m.lignes.map((l) => [l.id, l]));
+  const lignes: LigneStrategique[] = [];
   for (const l of m.lignes) {
     const nom = typeof l.libelle === "string" && l.libelle.trim() ? `« ${l.libelle.trim()} »` : "Une ligne";
     if (!libelleValide(l.libelle)) return { ok: false, erreur: "Chaque ligne doit avoir un libellé (120 caractères au plus)." };
     if (l.direction !== "entree" && l.direction !== "sortie") return { ok: false, erreur: `${nom} : sens invalide.` };
-    if (l.mode === "annuel") {
-      if (!dateAncrageValide(l.dateDebut)) return { ok: false, erreur: `${nom} : date de début obligatoire, jour 1 à 28.` };
-      if (l.dateFin !== null && (!estDateValide(l.dateFin) || l.dateFin < l.dateDebut)) return { ok: false, erreur: `${nom} : date de fin invalide.` };
-      if (!l.montantsAnnuels || typeof l.montantsAnnuels !== "object") return { ok: false, erreur: `${nom} : montants annuels invalides.` };
-      for (const [annee, montant] of Object.entries(l.montantsAnnuels)) {
-        const a = Number(annee);
-        if (!/^\d{4}$/.test(annee) || a < ANNEE_MIN || a > ANNEE_MAX) return { ok: false, erreur: `${nom} : année invalide.` };
-        if (typeof montant !== "number" || !Number.isFinite(montant) || montant < 0) return { ok: false, erreur: `${nom} : montant ${annee} invalide.` };
-      }
-      if (l.ponderations !== null) {
-        if (!Array.isArray(l.ponderations) || l.ponderations.length !== NOMBRE_MOIS || l.ponderations.some((p) => typeof p !== "number" || !Number.isFinite(p) || p < 0)) {
-          return { ok: false, erreur: `${nom} : saisonnalité invalide (12 poids positifs).` };
+    const nature = l.direction === "entree" ? (l.nature === "autre" ? "autre" : "ca") : null;
+    const decalage = l.mode === "calcule" ? l.decalage ?? "meme_periode" : "meme_periode";
+    if (!["meme_periode", "annee_suivante", "recurrent"].includes(decalage)) return { ok: false, erreur: `${nom} : décalage invalide.` };
+    const ligne: LigneStrategique = {
+      ...l,
+      nature,
+      decalage,
+      modeMontants: l.mode === "annuel" && l.modeMontants === "croissance" ? "croissance" : "saisie",
+      croissance: l.mode === "annuel" ? l.croissance ?? null : null,
+      repartitionRef: l.repartitionRef ?? null,
+      sources: l.sources ?? null,
+      montantInitial: l.montantInitial ?? null,
+    };
+
+    if (aRepartition(ligne)) {
+      if (!dateAncrageValide(ligne.dateDebut)) return { ok: false, erreur: `${nom} : date de début obligatoire, jour 1 à 28.` };
+      if (ligne.dateFin !== null && (!estDateValide(ligne.dateFin) || ligne.dateFin < ligne.dateDebut)) return { ok: false, erreur: `${nom} : date de fin invalide.` };
+      const repartition = validerRepartition(ligne, nom, m);
+      if (repartition) return { ok: false, erreur: repartition };
+    }
+
+    if (ligne.mode === "annuel") {
+      if (!ligne.montantsAnnuels || typeof ligne.montantsAnnuels !== "object") return { ok: false, erreur: `${nom} : montants annuels invalides.` };
+      if (ligne.modeMontants === "saisie") {
+        for (const [annee, montant] of Object.entries(ligne.montantsAnnuels)) {
+          const a = Number(annee);
+          if (!/^\d{4}$/.test(annee) || a < ANNEE_MIN || a > ANNEE_MAX) return { ok: false, erreur: `${nom} : année invalide.` };
+          if (!montantValide(montant, signe)) return { ok: false, erreur: signe ? `${nom} : montant ${annee} invalide.` : `${nom} : montant ${annee} invalide (positif dans l'Activité actuelle ; une baisse se simule dans un scénario).` };
         }
-        if (!totalDansTolerance(totalPonderations(l.ponderations))) return { ok: false, erreur: `${nom} : la saisonnalité doit totaliser 100 %.` };
+      } else {
+        const c = ligne.croissance;
+        if (!c || !Number.isInteger(c.anneeReference) || c.anneeReference < ANNEE_MIN || c.anneeReference > ANNEE_MAX) return { ok: false, erreur: `${nom} : année de référence invalide.` };
+        if (!montantValide(c.montantReference, signe)) return { ok: false, erreur: `${nom} : montant de référence invalide.` };
+        if (c.mode !== "composee" && c.mode !== "base_fixe") return { ok: false, erreur: `${nom} : mode de croissance invalide.` };
+        if (!c.taux || typeof c.taux !== "object") return { ok: false, erreur: `${nom} : taux de croissance invalides.` };
+        for (const [annee, taux] of Object.entries(c.taux)) {
+          if (!/^\d{4}$/.test(annee) || Number(annee) <= c.anneeReference || Number(annee) > ANNEE_MAX) return { ok: false, erreur: `${nom} : année de croissance invalide.` };
+          if (!fini(taux) || taux < -100 || taux > 1000) return { ok: false, erreur: `${nom} : taux de croissance ${annee} invalide (−100 % à 1 000 %).` };
+        }
       }
-    } else if (l.mode === "calcule") {
-      const source = l.sourceId ? parId.get(l.sourceId) : undefined;
-      if (!source || source.id === l.id) return { ok: false, erreur: `${nom} : choisissez la ligne de base.` };
-      if (source.mode === "calcule") return { ok: false, erreur: `${nom} : la base ne peut pas être une ligne calculée.` };
-      if (typeof l.taux !== "number" || !Number.isFinite(l.taux) || l.taux < 0 || l.taux > 1000) return { ok: false, erreur: `${nom} : coefficient invalide.` };
-    } else if (l.mode === "ponctuel") {
-      if (!estDateValide(l.dateDebut)) return { ok: false, erreur: `${nom} : date obligatoire.` };
-      if (typeof l.montant !== "number" || !Number.isFinite(l.montant) || l.montant < 0) return { ok: false, erreur: `${nom} : montant invalide.` };
+    } else if (ligne.mode === "calcule") {
+      const sel = validerSelection(ligne.sources, ligne.id, nom, m, activiteRef, true);
+      if (!sel.ok) return sel;
+      ligne.sources = sel.valeur;
+      if (!fini(ligne.taux) || Math.abs(ligne.taux) > 1000 || (!signe && ligne.taux < 0)) return { ok: false, erreur: `${nom} : coefficient invalide.` };
+      if (decalage === "recurrent" && ligne.montantInitial !== null && !montantValide(ligne.montantInitial, signe)) return { ok: false, erreur: `${nom} : récurrent initial invalide.` };
+    } else if (ligne.mode === "ponctuel") {
+      if (!estDateValide(ligne.dateDebut)) return { ok: false, erreur: `${nom} : date obligatoire.` };
+      if (!montantValide(ligne.montant, signe)) return { ok: false, erreur: signe ? `${nom} : montant invalide.` : `${nom} : montant invalide (positif dans l'Activité actuelle ; une baisse se simule dans un scénario).` };
     } else {
       return { ok: false, erreur: `${nom} : type de ligne invalide.` };
     }
+    lignes.push(ligne);
   }
+  const valide: ModeleStrategique = { ...m, lignes, position: Number.isInteger(m.position) ? m.position : 0 };
+
+  const cycle = cycleDependances(valide);
+  if (cycle) return { ok: false, erreur: cycle.length <= 2 && cycle[0] === cycle[cycle.length - 1] ? `« ${cycle[0]} » : une ligne de CA ne peut pas se calculer sur un total qui la contient.` : `Dépendance circulaire : ${cycle.join(" → ")}.` };
 
   if (m.bfr !== null) {
-    const source = m.bfr && parId.get(m.bfr.sourceId);
-    if (!source || source.mode !== "annuel" || source.direction !== "entree") return { ok: false, erreur: "BFR : choisissez une ligne d'entrée annuelle comme base." };
-    if (typeof m.bfr.taux !== "number" || !Number.isFinite(m.bfr.taux) || m.bfr.taux < 0 || m.bfr.taux > 100) return { ok: false, erreur: "BFR : taux entre 0 et 100 %." };
-    if (m.bfr.initial !== null && (typeof m.bfr.initial !== "number" || !Number.isFinite(m.bfr.initial) || m.bfr.initial < 0)) return { ok: false, erreur: "BFR : niveau initial invalide." };
+    if (!m.bfr || typeof m.bfr !== "object") return { ok: false, erreur: "BFR invalide." };
+    const sel = validerSelection(m.bfr.sources, null, "BFR", valide, null, false);
+    if (!sel.ok) return sel;
+    if (!fini(m.bfr.taux) || m.bfr.taux < 0 || m.bfr.taux > 100) return { ok: false, erreur: "BFR : taux entre 0 et 100 %." };
+    if (m.bfr.initial !== null && (!fini(m.bfr.initial) || m.bfr.initial < 0)) return { ok: false, erreur: "BFR : niveau initial invalide." };
+    valide.bfr = { sources: sel.valeur, taux: m.bfr.taux, initial: m.bfr.initial };
   }
 
   for (const e of m.emprunts) {
@@ -202,7 +363,26 @@ export function validerModele(corps: unknown): { ok: true; valeur: ModeleStrateg
   }
 
   if (m.type === "activite" && (!m.actif || m.statut !== "planifie")) return { ok: false, erreur: "L'Activité actuelle est toujours active." };
-  return { ok: true, valeur: { ...m, position: Number.isInteger(m.position) ? m.position : 0 } };
+  return { ok: true, valeur: valide };
+}
+
+/**
+ * Activité actuelle : lignes supprimées alors qu'un scénario s'en sert de base. Jamais de bascule
+ * silencieuse : l'enregistrement est refusé, avec les scénarios concernés.
+ */
+export function referencesActiviteRompues(activite: ModeleStrategique, modeles: ModeleStrategique[]): string | null {
+  const restantes = new Set(activite.lignes.map((l) => l.id));
+  for (const scenario of modeles) {
+    if (scenario.type !== "scenario") continue;
+    for (const l of scenario.lignes) {
+      const sel = l.sources;
+      if (!sel || sel.perimetre !== "activite" || sel.type !== "lignes") continue;
+      if (sel.ids.some((id) => !restantes.has(id))) {
+        return `Une ligne supprimée sert de base au scénario « ${scenario.nom} » (ligne « ${l.libelle} ») : modifiez d'abord ce scénario.`;
+      }
+    }
+  }
+  return null;
 }
 
 export interface BasculeScenario {

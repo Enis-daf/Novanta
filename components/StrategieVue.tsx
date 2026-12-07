@@ -115,6 +115,15 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
       </div>
 
       {!projection.activiteRenseignee && <p className="fiabilite-alerte strategie-alerte">{AVERTISSEMENT_ACTIVITE}</p>}
+      {projection.anomalies.length > 0 && (
+        <div className="fiabilite-alerte" role="status">
+          {projection.anomalies.map((a, i) => (
+            <p key={i}>
+              {modeles.find((m) => m.id === a.modeleId)?.nom ?? "Modèle"} — {a.message}
+            </p>
+          ))}
+        </div>
+      )}
 
       <div className="strategie-kpis">
         {kpi("Trésorerie minimale projetée", formatMontant(kpis.tresorerieMin), kpis.tresorerieMin < 0, `fin ${libelleMois(kpis.moisPointBas)}`)}

@@ -53,11 +53,17 @@ export function nouvelleLigne(direction: LigneStrategique["direction"], dateDepa
     mode: "annuel",
     dateDebut: dateDebutParDefaut(dateDepart),
     dateFin: null,
+    nature: direction === "entree" ? "ca" : null,
+    modeMontants: "saisie",
     montantsAnnuels: {},
+    croissance: null,
     ponderations: null,
+    repartitionRef: null,
     montant: null,
-    sourceId: null,
+    sources: null,
     taux: null,
+    decalage: "meme_periode",
+    montantInitial: null,
   };
 }
 

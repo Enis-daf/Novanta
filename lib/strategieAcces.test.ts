@@ -76,11 +76,11 @@ function scenario(extra: Partial<ModeleStrategique> = {}): ModeleStrategique {
     statut: "planifie",
     position: 0,
     lignes: [
-      { id: ID(2), direction: "entree", libelle: "CA Espagne", mode: "annuel", dateDebut: "2027-01-10", dateFin: null, montantsAnnuels: { "2027": 300000, "2028": 800000 }, ponderations: null, montant: null, sourceId: null, taux: null },
-      { id: ID(3), direction: "sortie", libelle: "Coûts directs", mode: "calcule", dateDebut: null, dateFin: null, montantsAnnuels: null, ponderations: null, montant: null, sourceId: ID(2), taux: 35 },
+      { id: ID(2), direction: "entree", libelle: "CA Espagne", mode: "annuel", nature: "ca", dateDebut: "2027-01-10", dateFin: null, modeMontants: "saisie", montantsAnnuels: { "2027": 300000, "2028": 800000 }, croissance: null, ponderations: null, repartitionRef: null, montant: null, sources: null, taux: null, decalage: "meme_periode", montantInitial: null },
+      { id: ID(3), direction: "sortie", libelle: "Coûts directs", mode: "calcule", nature: null, dateDebut: null, dateFin: null, modeMontants: "saisie", montantsAnnuels: null, croissance: null, ponderations: null, repartitionRef: null, montant: null, sources: { type: "lignes", ids: [ID(2)], perimetre: "modele", inclureScenarios: false }, taux: 35, decalage: "meme_periode", montantInitial: null },
     ],
     emprunts: [{ id: ID(4), libelle: "Emprunt implantation", montant: 300000, dateVersement: "2027-03-10", tauxAnnuel: 4, dureeMois: 60, differeMois: 6 }],
-    bfr: { sourceId: ID(2), taux: 12, initial: 0 },
+    bfr: { sources: { type: "lignes", ids: [ID(2)], perimetre: "modele", inclureScenarios: false }, taux: 12, initial: 0 },
     ...extra,
   };
 }
@@ -90,12 +90,19 @@ describe("validation des hypothèses", () => {
     assert.equal(validerModele(scenario()).ok, true);
   });
 
-  test("refus : ligne calculée sur une ligne calculée", () => {
+  test("refus : dépendance circulaire (A sur B, B sur A)", () => {
     const m = scenario();
-    m.lignes.push({ ...m.lignes[1], id: ID(5), sourceId: ID(3) });
+    m.lignes[1] = { ...m.lignes[1], sources: { type: "lignes", ids: [ID(5)], perimetre: "modele", inclureScenarios: false } };
+    m.lignes.push({ ...m.lignes[1], id: ID(5), libelle: "Commissions", sources: { type: "lignes", ids: [ID(3)], perimetre: "modele", inclureScenarios: false } });
     const r = validerModele(m);
     assert.equal(r.ok, false);
-    if (!r.ok) assert.match(r.erreur, /ne peut pas être une ligne calculée/);
+    if (!r.ok) assert.match(r.erreur, /Dépendance circulaire/);
+  });
+
+  test("ligne calculée sur une ligne calculée : acceptée (graphe sans cycle)", () => {
+    const m = scenario();
+    m.lignes.push({ ...m.lignes[1], id: ID(5), libelle: "Commissions", sources: { type: "lignes", ids: [ID(3)], perimetre: "modele", inclureScenarios: false } });
+    assert.equal(validerModele(m).ok, true);
   });
 
   test("refus : saisonnalité qui ne totalise pas 100 %", () => {
@@ -112,8 +119,8 @@ describe("validation des hypothèses", () => {
     assert.equal(validerModele(m).ok, false);
   });
 
-  test("refus : BFR sur une ligne de sortie, différé ≥ durée, Activité actuelle inactive", () => {
-    assert.equal(validerModele(scenario({ bfr: { sourceId: ID(3), taux: 10, initial: 0 } })).ok, false);
+  test("refus : BFR sur une ligne introuvable, différé ≥ durée, Activité actuelle inactive", () => {
+    assert.equal(validerModele(scenario({ bfr: { sources: { type: "lignes", ids: [ID(9)], perimetre: "modele", inclureScenarios: false }, taux: 10, initial: 0 } })).ok, false);
     assert.equal(validerModele(scenario({ emprunts: [{ ...scenario().emprunts[0], differeMois: 60 }] })).ok, false);
     assert.equal(validerModele(scenario({ type: "activite", actif: false })).ok, false);
   });

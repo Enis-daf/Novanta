@@ -6714,3 +6714,128 @@ button.passe-cible--lien:focus-visible,
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+
+/* Stratégique — itération 2 : ajout en bas de rubrique, sources, croissance, impact, garde. */
+.strategie-ajout {
+  align-self: flex-start;
+}
+
+.strategie-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.strategie-sources__liste {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.strategie-sources__case {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.strategie-annees__repere,
+.strategie-annees__calcule {
+  font-size: 12px;
+  color: var(--couleur-texte);
+}
+
+.strategie-annees__repere {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-annees__calcule {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.strategie-remplacement {
+  max-width: 520px;
+}
+
+.strategie-impact__defilement {
+  overflow-x: auto;
+}
+
+.strategie-impact {
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  min-width: 100%;
+}
+
+.strategie-impact th,
+.strategie-impact td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--couleur-bordure);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.strategie-impact th[scope="row"],
+.strategie-impact thead th:first-child {
+  text-align: left;
+  font-weight: 500;
+}
+
+.strategie-impact thead th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-impact__total th,
+.strategie-impact__total td {
+  font-weight: 700;
+  border-top: 1px solid var(--couleur-texte);
+}
+
+.strategie-garde {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(3, 10, 22, 0.35);
+}
+
+.strategie-garde__boite {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 440px;
+  padding: var(--space-4);
+  background: var(--couleur-fond);
+  border: 1px solid var(--couleur-bordure);
+}
+
+.strategie-garde__titre {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--couleur-texte);
+}
+
+.strategie-garde__boutons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.strategie-garde__boutons .btn-add {
+  margin-top: 0;
+}
