@@ -1,4 +1,4 @@
-import { referencesActiviteRompues, validerModele } from "./strategieApi";
+import { validerModele } from "./strategieApi";
 import type { CleOrigine } from "./strategieImportFutur";
 import { cibleDe, estLigneCa, LigneStrategique, ModeleStrategique } from "./strategieMoteur";
 
@@ -8,8 +8,10 @@ import { cibleDe, estLigneCa, LigneStrategique, ModeleStrategique } from "./stra
 // Un DÉPLACEMENT, pas une copie : la ligne garde son identifiant et tous ses paramètres, quitte sa
 // source et rejoint sa destination ; une entrée reste une entrée, une sortie une sortie. Rien n'est
 // déplacé sans figurer dans la sélection : les lignes liées sont PROPOSÉES (cases visibles), jamais
-// ajoutées en silence. Une référence qui ne peut pas suivre sans ambiguïté bloque le déplacement,
-// avec une explication. Le résultat est validé comme un enregistrement (validerModele, références
+// ajoutées en silence. Les références entre périmètres sont CONSERVÉES : une ligne restée dans la
+// source peut s'appuyer sur une ligne déplacée (et inversement) ; sa contribution suit l'activation
+// du modèle qui la porte (lib/strategieMoteur.ts::ReferencesExternes). Seule une véritable
+// incompatibilité bloque, avec une explication. Le résultat est validé comme un enregistrement (validerModele, références
 // des scénarios à l'Activité actuelle) : en cas d'erreur, aucun modèle n'est produit — l'API écrit
 // les deux modèles dans une seule transaction (strategie_transferer_lignes), ou rien.
 //
@@ -36,6 +38,8 @@ export interface AnalyseTransfert {
   // Modèles à enregistrer ensemble, dans cet ordre (source puis destination) ; null si bloqué.
   resultat: { source: ModeleStrategique; destination: ModeleStrategique } | null;
 }
+
+export const MESSAGE_RECALCUL = "Les lignes dépendantes seront automatiquement recalculées selon les scénarios actifs.";
 
 export const MESSAGE_SCENARIO_INACTIF = "Cette ligne ne sera plus prise en compte dans la projection tant que ce scénario restera désactivé.";
 
@@ -139,48 +143,43 @@ export function analyserTransfert(modeles: ModeleStrategique[], sourceId: string
     if (!proposees.some((p) => p.id === l.id)) proposees.push({ id: l.id, libelle: l.libelle.trim() || "(sans libellé)", raison });
   };
 
-  // 1. Bases dont une ligne déplacée a besoin, restées dans la source.
+  // Références qui traversent désormais deux modèles : conservées, recalculées selon l'activation.
+  let traverse = false;
+  // Bases restées dans la source : proposées (le choix reste à l'utilisateur), jamais exigées.
   for (const l of deplacees) {
     for (const id of dependancesInternes(l)) {
-      if (selection.has(id)) continue;
       const base = source.lignes.find((x) => x.id === id);
-      if (!base) continue; // référence déjà absente : signalée par le moteur, refusée par la validation
-      const role = l.repartitionRef === id ? "répartition" : "base";
-      proposer(base, `${role} de ${nomLigne(l)}`);
-      blocages.push(`${nomLigne(l)} a besoin de ${nomLigne(base)} (${role}) : déplacez-les ensemble.`);
+      if (!base || selection.has(id)) continue;
+      traverse = true;
+      proposer(base, `base de ${nomLigne(l)}`);
     }
   }
 
-  // 2. Lignes restantes qui s'appuient sur une ligne déplacée.
+  // Lignes restantes qui s'appuient sur une ligne déplacée : elles restent et la suivent. Celles qui
+  // ne dépendent que de la sélection sont proposées (case à cocher), jamais déplacées d'office.
   for (const z of restantes) {
     const deps = dependancesInternes(z);
     const touchees = deps.filter((id) => selection.has(id));
     if (touchees.length === 0) continue;
-    const autres = deps.filter((id) => !selection.has(id) && id !== z.id);
-    const libelles = touchees.map((id) => nomLigne(source.lignes.find((x) => x.id === id)!)).join(", ");
-    if (autres.length > 0) {
-      // Charge partagée : elle dépend aussi de lignes qui restent. Jamais déplacée d'office.
-      const reste = autres.map((id) => source.lignes.find((x) => x.id === id)).filter((x): x is LigneStrategique => !!x);
-      blocages.push(`${nomLigne(z)} s'appuie sur ${libelles} et aussi sur ${reste.map(nomLigne).join(", ")}, qui reste${reste.length > 1 ? "nt" : ""} : modifiez d'abord sa base.`);
-    } else {
-      proposer(z, `dépend de ${libelles}`);
-      blocages.push(`${nomLigne(z)} s'appuie sur ${libelles} : déplacez-la aussi, ou modifiez d'abord sa base.`);
+    traverse = true;
+    if (deps.every((id) => selection.has(id) || id === z.id)) {
+      proposer(z, `dépend de ${touchees.map((id) => nomLigne(source.lignes.find((x) => x.id === id)!)).join(", ")}`);
     }
   }
+  if (source.bfr?.sources.type === "lignes" && source.bfr.sources.ids.some((id) => selection.has(id))) traverse = true;
 
-  // 3. BFR de la source calculé sur une ligne déplacée : il reste au modèle, jamais déplacé.
-  if (source.bfr?.sources.type === "lignes" && source.bfr.sources.ids.some((id) => selection.has(id))) {
-    blocages.push(`Le BFR de ${nomModele(source)} est calculé sur ${deplacees.filter((l) => source.bfr!.sources.ids.includes(l.id)).map(nomLigne).join(", ")} : retirez-la d'abord de sa base.`);
-  }
-
-  // 4. Activité actuelle : lignes qui servent de base ou de CA modifié à un scénario.
-  if (source.type === "activite") {
-    for (const scenario of modeles) {
-      if (scenario.type !== "scenario") continue;
-      for (const l of scenario.lignes) {
-        const touchees = referencesActivite(l).filter((id) => selection.has(id));
-        if (touchees.length === 0) continue;
-        blocages.push(`${nomLigne(l)} (scénario « ${scenario.nom.trim() || "sans nom"} ») s'appuie sur ${touchees.map((id) => nomLigne(source.lignes.find((x) => x.id === id)!)).join(", ")} : modifiez d'abord ce scénario.`);
+  // Seule incompatibilité restante entre modèles : un scénario qui MODIFIE une ligne de l'Activité
+  // actuelle (« Modifier un CA existant ») — il ne peut viser qu'une ligne de l'Activité actuelle.
+  for (const autre of modeles) {
+    if (autre.id === source.id && source.type !== "activite") continue;
+    for (const l of autre.lignes) {
+      if (selection.has(l.id)) continue;
+      if (l.mode === "calcule" && l.sources?.type === "lignes" && l.sources.ids.some((id) => selection.has(id)) && autre.id !== source.id) traverse = true;
+      if (autre.bfr?.sources.type === "lignes" && autre.bfr.sources.ids.some((id) => selection.has(id)) && autre.id !== source.id) traverse = true;
+      if (source.type !== "activite" || autre.type !== "scenario") continue;
+      const cible = l.cible && l.cible !== "aucune" && l.cible.type === "lignes" ? l.cible.ids.filter((id) => selection.has(id)) : [];
+      if (cible.length > 0) {
+        blocages.push(`${nomLigne(l)} (scénario « ${autre.nom.trim() || "sans nom"} ») modifie ${cible.map((id) => nomLigne(source.lignes.find((x) => x.id === id)!)).join(", ")} : une modification de CA ne vise qu'une ligne de l'Activité actuelle. Modifiez d'abord ce scénario.`);
       }
     }
   }
@@ -208,6 +207,7 @@ export function analyserTransfert(modeles: ModeleStrategique[], sourceId: string
   }
 
   // Effets à connaître (le résultat consolidé peut changer : c'est attendu).
+  if (traverse) avertissements.push(MESSAGE_RECALCUL);
   if (destination.type === "scenario" && !destination.actif) avertissements.push(MESSAGE_SCENARIO_INACTIF);
   if (source.type === "scenario" && !source.actif && (destination.type === "activite" || destination.actif)) {
     avertissements.push("La ligne quitte un scénario désactivé : elle sera désormais prise en compte dans la projection.");
@@ -232,24 +232,15 @@ export function analyserTransfert(modeles: ModeleStrategique[], sourceId: string
     ...(destination.type === "activite" ? { originesRetirees: originesDestination ?? [] } : {}),
   };
 
-  // Validation complète, comme un enregistrement : les deux modèles, puis les scénarios qui
-  // s'appuient sur l'Activité actuelle si elle change. Une erreur = rien n'est produit.
+  // Validation complète, comme un enregistrement : TOUS les modèles de la société après déplacement
+  // (bases dans d'autres modèles, cycles, références orphelines). Une erreur = rien n'est produit.
   const apres = modeles.map((m) => (m.id === source.id ? nouvelleSource : m.id === destination.id ? nouvelleDestination : m));
   const activiteApres = apres.find((m) => m.type === "activite") ?? null;
   const valides = new Map<string, ModeleStrategique>();
-  for (const m of [nouvelleSource, nouvelleDestination]) {
-    const v = validerModele(m, activiteApres);
+  for (const m of [nouvelleSource, nouvelleDestination, ...apres.filter((x) => x.id !== source.id && x.id !== destination.id)]) {
+    const v = validerModele(m, activiteApres, apres);
     if (!v.ok) return { proposees, blocages: [`${nomModele(m)[0].toUpperCase()}${nomModele(m).slice(1)} : ${v.erreur}`], avertissements, resultat: null };
     valides.set(m.id, v.valeur);
-  }
-  if (source.type === "activite" || destination.type === "activite") {
-    const rompue = activiteApres ? referencesActiviteRompues(activiteApres, apres) : null;
-    if (rompue) return { proposees, blocages: [rompue], avertissements, resultat: null };
-    for (const m of apres) {
-      if (m.type !== "scenario" || valides.has(m.id)) continue;
-      const v = validerModele(m, activiteApres);
-      if (!v.ok) return { proposees, blocages: [`Le scénario « ${m.nom} » ne serait plus valide : ${v.erreur}`], avertissements, resultat: null };
-    }
   }
   return { proposees, blocages: [], avertissements, resultat: { source: valides.get(source.id)!, destination: valides.get(destination.id)! } };
 }

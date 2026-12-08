@@ -16,6 +16,9 @@ interface Props {
   lignesModele: LigneStrategique[]; // lignes candidates du modèle (la ligne elle-même exclue)
   lignesActivite: LigneStrategique[] | null; // scénario seulement : lignes de l'Activité actuelle
   estActivite: boolean; // Activité actuelle : option d'inclusion des scénarios
+  // Lignes d'autres modèles de la société (id → libellé avec sa provenance). Une base déjà choisie
+  // dans un autre modèle (après un déplacement) reste affichée et décochable, jamais perdue.
+  externes?: Map<string, string>;
 }
 
 function libelle(l: LigneStrategique): string {
@@ -30,10 +33,11 @@ export function formeDe(selection: SelectionSources | null): FormeSelection {
   return selection.ids.length > 1 ? "plusieurs" : "une";
 }
 
-export default function StrategieSources({ id, selection, forme, onForme, onChange, lignesModele, lignesActivite, estActivite }: Props) {
+export default function StrategieSources({ id, selection, forme, onForme, onChange, lignesModele, lignesActivite, estActivite, externes }: Props) {
   const perimetre = selection?.perimetre ?? "modele";
   const candidates = perimetre === "activite" ? lignesActivite ?? [] : lignesModele;
   const ids = selection?.type === "lignes" ? selection.ids : [];
+  const ailleurs = ids.filter((x) => !candidates.some((l) => l.id === x)).map((x) => ({ id: x, libelle: externes?.get(x) ?? "Ligne introuvable" }));
   const courante = (maj: Partial<SelectionSources>): SelectionSources => ({
     type: selection?.type ?? "lignes",
     ids,
@@ -92,6 +96,11 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
                 {libelle(l)}
               </option>
             ))}
+            {ailleurs.map((l) => (
+              <option key={l.id} value={l.id}>
+                {l.libelle}
+              </option>
+            ))}
           </select>
         </label>
       )}
@@ -99,7 +108,7 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
       {forme === "plusieurs" && (
         <fieldset className="strategie-sources__liste">
           <legend className="visuellement-masque">Lignes de base</legend>
-          {candidates.length === 0 && <p className="fiabilite-note">Aucune ligne disponible.</p>}
+          {candidates.length === 0 && ailleurs.length === 0 && <p className="fiabilite-note">Aucune ligne disponible.</p>}
           {candidates.map((l) => (
             <label key={l.id} className="strategie-sources__case">
               <input
@@ -108,6 +117,12 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
                 onChange={(e) => onChange(courante({ type: "lignes", ids: e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id) }))}
               />
               {libelle(l)}
+            </label>
+          ))}
+          {ailleurs.map((l) => (
+            <label key={l.id} className="strategie-sources__case">
+              <input type="checkbox" checked onChange={() => onChange(courante({ type: "lignes", ids: ids.filter((x) => x !== l.id) }))} />
+              {l.libelle}
             </label>
           ))}
         </fieldset>
@@ -122,6 +137,8 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
               : "Lignes de chiffre d'affaires du scénario seulement (ni emprunts, ni autres entrées)."}
         </p>
       )}
+
+      {ailleurs.length > 0 && forme !== "ca_total" && <p className="fiabilite-note">Une base située dans un autre modèle compte seulement quand ce modèle est actif.</p>}
 
       {estActivite && forme !== "ca_total" && (
         <label className="strategie-sources__case" htmlFor={`${id}-inclure`}>

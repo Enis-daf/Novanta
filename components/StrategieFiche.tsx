@@ -130,6 +130,16 @@ export default function StrategieFiche(props: StrategieFicheProps) {
   const [erreurDeplacement, setErreurDeplacement] = useState<string | null>(null);
   const annees = useMemo(() => anneesSaisie(dateDepart), [dateDepart]);
   const estScenario = modele.type === "scenario";
+  // Lignes des autres modèles (bases conservées après un déplacement) : libellé + provenance.
+  const lignesAilleurs = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const autre of modeles) {
+      if (autre.id === modele.id) continue;
+      const ou = autre.type === "activite" ? "Activité actuelle" : `scénario « ${autre.nom.trim() || "sans nom"} »${autre.actif ? "" : " (inactif)"}`;
+      for (const l of autre.lignes) m.set(l.id, `${libelleLigne(l)} — ${ou}`);
+    }
+    return m;
+  }, [modeles, modele.id]);
   const activite = useMemo(() => modeles.find((m) => m.type === "activite" && m.id !== modele.id) ?? null, [modeles, modele.id]);
 
   const modifie = useMemo(() => JSON.stringify(modele) !== JSON.stringify(initial), [modele, initial]);
@@ -156,7 +166,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
   const anomalies = (analyse?.avec.anomalies ?? projectionActivite?.anomalies ?? []).filter((a) => a.modeleId === modele.id);
 
   const sauvegarder = async (): Promise<boolean> => {
-    const validation = validerModele(modele, activite);
+    const validation = validerModele(modele, activite, modeles);
     if (!validation.ok) {
       setErreur(validation.erreur);
       return false;
@@ -221,13 +231,18 @@ export default function StrategieFiche(props: StrategieFicheProps) {
       if (l.sources?.perimetre === "modele" && l.sources.type === "lignes" && l.sources.ids.includes(id)) usages.push(`base de « ${libelleLigne(l)} »`);
     }
     if (modele.bfr?.sources.type === "lignes" && modele.bfr.sources.ids.includes(id)) usages.push("base du BFR");
-    if (!estScenario) {
-      for (const s of modeles.filter((x) => x.type === "scenario")) {
-        const utilise = s.lignes.some(
-          (l) => (l.sources?.perimetre === "activite" && l.sources.type === "lignes" && l.sources.ids.includes(id)) || (l.cible && l.cible !== "aucune" && l.cible.type === "lignes" && l.cible.ids.includes(id))
-        );
-        if (utilise) usages.push(`scénario « ${s.nom} »`);
-      }
+    // Autres modèles de la société (Activité actuelle ou scénarios, actifs ou non) qui s'appuient sur elle.
+    for (const s of modeles) {
+      if (s.id === modele.id) continue;
+      const utilise =
+        s.lignes.some(
+          (l) =>
+            l.repartitionRef === id ||
+            (l.sources?.type === "lignes" && l.sources.ids.includes(id)) ||
+            (l.cible && l.cible !== "aucune" && l.cible.type === "lignes" && l.cible.ids.includes(id))
+        ) ||
+        (s.bfr?.sources.type === "lignes" && s.bfr.sources.ids.includes(id));
+      if (utilise) usages.push(s.type === "activite" ? "base dans l'Activité actuelle" : `base dans le scénario « ${s.nom} »`);
     }
     return usages;
   };
@@ -348,6 +363,9 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             <select value={valeur} onChange={(e) => changerRepartition(ligne, e.target.value)}>
               <option value="uniforme">Uniforme (1/12 par mois)</option>
               <option value="personnalisee">Personnalisée</option>
+              {ligne.repartitionRef && !references.some((l) => l.id === ligne.repartitionRef) && (
+                <option value={ligne.repartitionRef}>{`Identique à ${lignesAilleurs.get(ligne.repartitionRef) ?? "une ligne introuvable"}`}</option>
+              )}
               {references.length > 0 && (
                 <optgroup label="Identique à">
                   {references.map((l) => (
@@ -361,7 +379,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           </label>
         </div>
         {ligne.repartitionRef && (
-          <p className="fiabilite-note">Suit la répartition de « {libelleLigne(modele.lignes.find((l) => l.id === ligne.repartitionRef) ?? ligne)} » : si elle change, celle-ci change aussi. Le montant annuel ne change pas.</p>
+          <p className="fiabilite-note">Suit la répartition de « {(() => { const r = modele.lignes.find((l) => l.id === ligne.repartitionRef); return r ? libelleLigne(r) : lignesAilleurs.get(ligne.repartitionRef) ?? "ligne introuvable"; })()} » : si elle change, celle-ci change aussi. Le montant annuel ne change pas.</p>
         )}
         {ligne.ponderations && !ligne.repartitionRef && (
           <div className="strategie-saison">
@@ -548,6 +566,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           lignesModele={modele.lignes.filter((l) => l.id !== ligne.id)}
           lignesActivite={estScenario ? activite?.lignes ?? [] : null}
           estActivite={!estScenario}
+          externes={lignesAilleurs}
         />
         <div className="strategie-ligne__options">
           <label className="strategie-champ">
@@ -1319,6 +1338,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
               lignesModele={modele.lignes.filter((l) => l.direction === "entree")}
               lignesActivite={null}
               estActivite={!estScenario}
+              externes={lignesAilleurs}
             />
             <div className="strategie-ligne__options">
               <label className="strategie-champ">
