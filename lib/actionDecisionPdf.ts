@@ -170,15 +170,19 @@ function synthese(doc: jsPDF, mise: Mise, photo: PhotographieDecision) {
   mise.y += 13;
   trait(doc, PAGE.marge, mise.y, DROITE, NEUTRES.secondaire, 0.5);
   photo.elements.forEach((e, i) => {
-    const libelle = lignes(doc, e.lecture.libelle, col.valeur - col.element - 70, { taille: 7.5, gras: true }).slice(0, 2);
-    const critere = lignes(doc, `${libelleCritere(e.critere, e.lecture)} · ${LIBELLES_RESULTAT[e.resultat]}`, col.statut - col.critere - 78, { taille: 7 }).slice(0, 2);
-    const hauteur = Math.max(libelle.length, critere.length) * 10 + 14;
+    const libelle = lignes(doc, e.lecture.libelle, col.valeur - col.element - 92, { taille: 7.5, gras: true }).slice(0, 2);
+    const critere = lignes(doc, e.resultat === "sans_critere" ? LIBELLES_RESULTAT.sans_critere : `${libelleCritere(e.critere, e.lecture)} · ${LIBELLES_RESULTAT[e.resultat]}`, col.statut - col.critere - 78, { taille: 7 }).slice(0, 2);
+    // Valeur bornée à sa colonne : un texte libre long passe à la ligne au lieu de recouvrir l'intitulé
+    // (le texte entier figure dans le détail de l'élément).
+    const valeurComplete = lignes(doc, formatValeurLecture(e.lecture), 86, { taille: 7.5 });
+    const valeur = valeurComplete.length > 3 ? [...valeurComplete.slice(0, 2), `${valeurComplete[2].replace(/\s*\S*$/, "")}…`] : valeurComplete;
+    const hauteur = Math.max(libelle.length, critere.length, valeur.length) * 10 + 14;
     mise.assurer(hauteur);
     const base = mise.y + 11;
     ecrire(doc, String(i + 1), col.n, base, { taille: 7.5, couleur: NEUTRES.secondaire });
     libelle.forEach((l, k) => ecrire(doc, l, col.element, base + k * 10, { taille: 7.5, gras: true }));
     ecrire(doc, e.lecture.origine, col.element, base + libelle.length * 10, { taille: 6, couleur: NEUTRES.secondaire });
-    ecrire(doc, formatValeurLecture(e.lecture), col.valeur, base, { taille: 7.5, aDroite: true });
+    valeur.forEach((l, k) => ecrire(doc, l, col.valeur, base + k * 10, { taille: 7.5, aDroite: true }));
     critere.forEach((l, k) => ecrire(doc, l, col.critere, base + k * 10, { taille: 7, couleur: NEUTRES.secondaire }));
     ecrire(doc, libelleStatut(e.statut), col.statut, base, { taille: 7.5, gras: true, couleur: COULEUR_STATUT[e.statut], aDroite: true });
     mise.y += hauteur;
