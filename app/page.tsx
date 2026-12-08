@@ -596,6 +596,10 @@ export default function Home() {
     };
   }, [droitsStrategie?.autorise, session?.access_token, versionStrategie]);
 
+  // Charges fixes et rentrées régulières : point de départ de l'Activité actuelle du Long terme
+  // (reprise, jamais liaison — voir lib/strategieImportFutur.ts).
+  const donneesFuturStrategie = useMemo(() => ({ chargesFixes, rentreesRegulieres }), [chargesFixes, rentreesRegulieres]);
+
   // Flux de Futur sur la fenêtre tactique canonique (J0 → J+180), quel que soit l'horizon affiché :
   // base de la projection stratégique jusqu'à la frontière. Calculé seulement avec l'offre.
   const fluxTactiquesStrategie = useMemo(() => {
@@ -2296,6 +2300,7 @@ export default function Home() {
             dateDepart={dateDepart}
             fluxTactiques={fluxTactiquesStrategie}
             modeles={modelesStrategiques}
+            futur={donneesFuturStrategie}
             onModelesModifies={() => setVersionStrategie((v) => v + 1)}
           />
         ) : droitsStrategie ? (

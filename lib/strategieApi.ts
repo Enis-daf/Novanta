@@ -4,6 +4,7 @@ import { estGroupeEtage } from "./futurPnl";
 import { aRepartition, cycleDependances, montantsCroissance } from "./strategieMoteur";
 import { estLigneCa } from "./strategieMoteur";
 import type { BfrStrategique, CibleCa, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
+import type { CleOrigine, OrigineFutur } from "./strategieImportFutur";
 
 // Conversion base <-> moteur et validation des documents envoyés par le navigateur
 // (supabase/migrations/20261124_strategic_scenarios.sql). Une valeur douteuse lue en base est
@@ -98,6 +99,24 @@ function versCroissance(v: unknown): Croissance | null {
   return { anneeReference, montantReference, mode: o.mode === "fixed_base" ? "base_fixe" : "composee", taux };
 }
 
+// Source Futur d'une ligne reprise (strategic_lines.origin) : {"kind","id","fingerprint"}.
+const TYPES_ORIGINE = { fixed_charge: "charge_fixe", recurring_income: "rentree_reguliere" } as const;
+const TYPES_ORIGINE_BASE = { charge_fixe: "fixed_charge", rentree_reguliere: "recurring_income" } as const;
+
+function versCleOrigine(v: unknown): CleOrigine | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Row;
+  const type = TYPES_ORIGINE[o.kind as keyof typeof TYPES_ORIGINE];
+  const id = texte(o.id);
+  return type && id ? { type, id } : null;
+}
+
+function versOrigine(v: unknown): OrigineFutur | null {
+  const cle = versCleOrigine(v);
+  const empreinte = cle ? texte((v as Row).fingerprint) : null;
+  return cle && empreinte ? { ...cle, empreinte } : null;
+}
+
 export function versLigne(row: Row): LigneStrategique | null {
   const id = texte(row.id);
   const mode = row.mode === "annual" ? "annuel" : row.mode === "calculated" ? "calcule" : row.mode === "one_off" ? "ponctuel" : null;
@@ -137,6 +156,7 @@ export function versLigne(row: Row): LigneStrategique | null {
     montantInitial: mode === "calcule" && decalage === "recurrent" ? nombre(row.initial_amount) : null,
     etage: direction === "sortie" && estGroupeEtage(row.pnl_stage) ? row.pnl_stage : null,
     cible: direction === "entree" && row.nature !== "other" && mode !== "ponctuel" ? versCible(row.target) : null,
+    origine: versOrigine(row.origin),
   };
 }
 
@@ -168,6 +188,7 @@ export function versModele(row: Row, lignes: Row[], emprunts: Row[]): ModeleStra
     emprunts: emprunts.filter((e) => e.model_id === id).sort(parPosition).map(versEmprunt).filter((e): e is EmpruntStrategique => e !== null),
     bfr,
     position: nombre(row.position) ?? 0,
+    originesRetirees: type === "activite" && Array.isArray(row.dismissed_origins) ? (row.dismissed_origins as unknown[]).map(versCleOrigine).filter((c): c is CleOrigine => c !== null) : [],
   };
 }
 
@@ -183,6 +204,7 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
     bfr_sources: modele.bfr ? versSelectionBase({ ...modele.bfr.sources, perimetre: "modele" }) : null,
     bfr_rate: modele.bfr?.taux ?? null,
     bfr_initial: modele.bfr?.initial ?? null,
+    dismissed_origins: modele.type === "activite" ? (modele.originesRetirees ?? []).map((c) => ({ kind: TYPES_ORIGINE_BASE[c.type], id: c.id })) : null,
     lines: modele.lignes.map((l, position) => {
       const reparti = aRepartition(l);
       const croissance = l.mode === "annuel" && l.modeMontants === "croissance" && l.croissance ? l.croissance : null;
@@ -211,6 +233,7 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
         initial_amount: l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial ?? 0 : null,
         pnl_stage: l.direction === "sortie" ? l.etage : null,
         target: modele.type === "scenario" && estLigneCa(l) && l.mode !== "ponctuel" ? versCibleBase(l.cible ?? null) : null,
+        origin: modele.type === "activite" && l.origine ? { kind: TYPES_ORIGINE_BASE[l.origine.type], id: l.origine.id, fingerprint: l.origine.empreinte } : null,
         position,
       };
     }),
@@ -272,6 +295,15 @@ function validerSelection(
   // inclut toujours les scénarios actifs).
   const inclureScenarios = m.type === "activite" && s.type === "lignes" && s.inclureScenarios === true;
   return { ok: true, valeur: { type: s.type, ids: [...ids], perimetre: s.perimetre, inclureScenarios } };
+}
+
+/** Source Futur : Activité actuelle seulement, type connu, identifiant réel (uuid), empreinte. */
+function validerOrigine(brute: unknown, m: ModeleStrategique): { valeur: OrigineFutur | null } | string {
+  if (brute === null || brute === undefined || m.type !== "activite") return { valeur: null };
+  const o = brute as OrigineFutur;
+  if (typeof o !== "object" || (o.type !== "charge_fixe" && o.type !== "rentree_reguliere") || typeof o.id !== "string" || !UUID.test(o.id)) return "source Futur invalide.";
+  if (typeof o.empreinte !== "string" || o.empreinte.length === 0 || o.empreinte.length > 4000) return "source Futur invalide.";
+  return { valeur: { type: o.type, id: o.id, empreinte: o.empreinte } };
 }
 
 /**
@@ -380,7 +412,11 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
       sources: l.sources ?? null,
       montantInitial: l.montantInitial ?? null,
       cible: null,
+      origine: null,
     };
+    const erreurOrigine = validerOrigine(l.origine, m);
+    if (typeof erreurOrigine === "string") return { ok: false, erreur: `${nom} : ${erreurOrigine}` };
+    ligne.origine = erreurOrigine.valeur;
     const erreurCible = validerCible(l.cible, ligne, nom, m, activiteRef);
     if (typeof erreurCible === "string") return { ok: false, erreur: erreurCible };
     ligne.cible = erreurCible.valeur;
@@ -437,7 +473,17 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
     }
     lignes.push(ligne);
   }
-  const valide: ModeleStrategique = { ...m, lignes, position: Number.isInteger(m.position) ? m.position : 0 };
+  // Une source Futur n'est reprise qu'une fois par modèle.
+  const origines = lignes.filter((l) => l.origine).map((l) => `${l.origine!.type}:${l.origine!.id}`);
+  if (new Set(origines).size !== origines.length) return { ok: false, erreur: "Une ligne de Futur est reprise deux fois." };
+  const retirees = m.type === "activite" ? m.originesRetirees ?? [] : [];
+  if (!Array.isArray(retirees) || retirees.length > 1000) return { ok: false, erreur: "Lignes retirées invalides." };
+  const originesRetirees: CleOrigine[] = [];
+  for (const r of retirees) {
+    if (!r || (r.type !== "charge_fixe" && r.type !== "rentree_reguliere") || typeof r.id !== "string" || !UUID.test(r.id)) return { ok: false, erreur: "Lignes retirées invalides." };
+    if (!originesRetirees.some((x) => x.type === r.type && x.id === r.id)) originesRetirees.push({ type: r.type, id: r.id });
+  }
+  const valide: ModeleStrategique = { ...m, lignes, position: Number.isInteger(m.position) ? m.position : 0, originesRetirees };
 
   const cycle = cycleDependances(valide);
   if (cycle) return { ok: false, erreur: cycle.length <= 2 && cycle[0] === cycle[cycle.length - 1] ? `« ${cycle[0]} » : une ligne de CA ne peut pas se calculer sur un total qui la contient.` : `Dépendance circulaire : ${cycle.join(" → ")}.` };

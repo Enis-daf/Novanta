@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { formatMontant } from "@/lib/format";
 import { FluxDate, HORIZONS_STRATEGIQUES, HorizonStrategique, projectionStrategique } from "@/lib/strategieConsolidation";
 import type { ModeleStrategique } from "@/lib/strategieMoteur";
+import type { DonneesFutur } from "@/lib/strategieImportFutur";
 import { AVERTISSEMENT_ACTIVITE, LIBELLES_HORIZON, libelleMois, nouveauModele } from "@/lib/strategieEcran";
 import StrategieCourbe from "@/components/StrategieCourbe";
 import StrategieFiche from "@/components/StrategieFiche";
@@ -16,13 +17,14 @@ interface StrategieVueProps {
   dateDepart: string;
   fluxTactiques: FluxDate[];
   modeles: ModeleStrategique[];
+  futur: DonneesFutur;
   onModelesModifies: () => void;
 }
 
 // Vue Long terme (offre Pilotage) : trésorerie TOTALE de l'entreprise à 1 / 3 / 5 ans — Futur
 // jusqu'à J+180, puis l'Activité actuelle, plus les scénarios actifs. Pas d'« avec / sans » ici :
 // c'est le rôle de la fiche scénario.
-export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, onModelesModifies }: StrategieVueProps) {
+export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, futur, onModelesModifies }: StrategieVueProps) {
   const [horizon, setHorizon] = useState<HorizonStrategique>(60);
   const [ouvert, setOuvert] = useState<ModeleStrategique | null>(null);
   const [courbeVisible, setCourbeVisible] = useState(false);
@@ -92,6 +94,7 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
         fluxTactiques={fluxTactiques}
         horizon={horizon}
         selecteurHorizon={selecteurHorizon}
+        futur={ouvert.type === "activite" ? futur : null}
         onRetour={() => setOuvert(null)}
         onEnregistre={() => {
           onModelesModifies();

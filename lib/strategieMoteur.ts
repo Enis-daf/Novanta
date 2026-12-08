@@ -1,3 +1,4 @@
+import type { CleOrigine, OrigineFutur } from "./strategieImportFutur";
 import { ajouterMois, estDateValide, genererOccurrencesRecurrentes, parseDateISO, toISODate } from "./dates";
 import { montantMoisSaisonnalise, repartitionUniforme } from "./saisonnalite";
 import type { GroupeEtage } from "./futurPnl";
@@ -102,6 +103,9 @@ export interface LigneStrategique {
   montantInitial: number | null; // calcule récurrent : récurrent déjà existant la première année
   etage: EtageLongTerme | null; // sorties : étage P&L ; null = À classer
   cible: CibleCa | "aucune" | null; // scénario, ligne de CA : CA modifié (voir CibleCa)
+  // Activité actuelle : source Futur de la ligne reprise (lib/strategieImportFutur.ts). Sans effet
+  // sur le calcul — la ligne est une hypothèse indépendante.
+  origine?: OrigineFutur | null;
 }
 
 export interface EmpruntStrategique {
@@ -135,6 +139,8 @@ export interface ModeleStrategique {
   emprunts: EmpruntStrategique[];
   bfr: BfrStrategique | null;
   position: number;
+  // Activité actuelle : sources Futur retirées volontairement du Long terme (jamais recréées d'office).
+  originesRetirees?: CleOrigine[];
 }
 
 export type NatureFluxStrategique = "entree" | "sortie" | "bfr" | "emprunt_versement" | "emprunt_capital" | "emprunt_interets";

@@ -129,7 +129,10 @@ describe("validation des hypothèses", () => {
     const doc = versDocument(scenario()) as Record<string, unknown>;
     const lignes = (doc.lines as Record<string, unknown>[]).map((l) => ({ ...l, model_id: ID(1) }));
     const emprunts = (doc.loans as Record<string, unknown>[]).map((e) => ({ ...e, model_id: ID(1) }));
-    assert.deepEqual(versModele({ ...doc, kind: "project", active: true, status: "planned" }, lignes, emprunts), scenario());
+    // La lecture explicite les champs de reprise depuis Futur (sans source, aucun retrait).
+    const attendu = { ...scenario(), originesRetirees: [] };
+    attendu.lignes = attendu.lignes.map((l) => ({ ...l, origine: null }));
+    assert.deepEqual(versModele({ ...doc, kind: "project", active: true, status: "planned" }, lignes, emprunts), attendu);
   });
 
   test("bascule : état actif seulement", () => {

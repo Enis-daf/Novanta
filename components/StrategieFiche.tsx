@@ -26,6 +26,17 @@ import {
   ModeLigne,
   montantsCroissance,
 } from "@/lib/strategieMoteur";
+import {
+  convertirSources,
+  empreinteSource,
+  etatFutur,
+  memeOrigine,
+  modeleLieAFutur,
+  resumeSource,
+  sourcesFutur,
+  type CleOrigine,
+  type DonneesFutur,
+} from "@/lib/strategieImportFutur";
 import { anneesSaisie, AVERTISSEMENT_ACTIVITE, EXPLICATION_SCENARIO, explicationCalculee, libelleMois, nouvelEmprunt, nouvelleLigne } from "@/lib/strategieEcran";
 
 interface StrategieFicheProps {
@@ -40,6 +51,8 @@ interface StrategieFicheProps {
   selecteurHorizon: ReactNode;
   onRetour: () => void;
   onEnregistre: () => void;
+  // Charges fixes et rentrées régulières de Futur : point de départ de l'Activité actuelle.
+  futur?: DonneesFutur | null;
 }
 
 const MOIS_COURTS = ["Janv.", "Févr.", "Mars", "Avr.", "Mai", "Juin", "Juil.", "Août", "Sept.", "Oct.", "Nov.", "Déc."];
@@ -58,6 +71,11 @@ function nombreSaisi(valeur: string): number | null {
   if (valeur.trim() === "") return null;
   const n = Number(valeur.replace(/\s/g, "").replace(",", "."));
   return Number.isFinite(n) ? n : null;
+}
+
+function ajouterRetrait(retirees: CleOrigine[] | undefined, cle: CleOrigine): CleOrigine[] {
+  const liste = retirees ?? [];
+  return liste.some((r) => memeOrigine(r, cle)) ? liste : [...liste, { type: cle.type, id: cle.id }];
 }
 
 function libelleLigne(l: LigneStrategique): string {
@@ -80,7 +98,22 @@ export default function StrategieFiche(props: StrategieFicheProps) {
       lignes: props.initial.lignes.map((l) => (estLigneCa(l) && l.mode !== "ponctuel" && l.cible === null ? { ...l, cible: cibleDe(l, lignesActivite) ?? "aucune" } : l)),
     };
   }, [props.initial, modeles]);
-  const [modele, setModele] = useState<ModeleStrategique>(initial);
+  const anneesImport = useMemo(() => anneesSaisie(dateDepart), [dateDepart]);
+  // Activité actuelle : reprise des charges fixes et rentrées régulières de Futur
+  // (lib/strategieImportFutur.ts). Modèle vide → prérempli ; modèle déjà repris → les nouveautés de
+  // Futur sont ajoutées d'office (à enregistrer ou à retirer). Modèle saisi à la main avant la
+  // reprise : rien d'office, « Actualiser depuis Futur » propose (jamais de doublon silencieux).
+  const [modele, setModele] = useState<ModeleStrategique>(() => {
+    const futur = props.futur;
+    if (initial.type !== "activite" || !futur) return initial;
+    const options = { dateDepart, annees: anneesImport, nouvelId: () => crypto.randomUUID() };
+    if (initial.lignes.length === 0 && !modeleLieAFutur(initial)) {
+      return { ...initial, lignes: convertirSources(sourcesFutur(futur), { ...options, donnees: futur, lignesExistantes: [] }).lignes };
+    }
+    if (modeleLieAFutur(initial)) return { ...initial, lignes: [...initial.lignes, ...etatFutur(initial, futur, options).nouvelles] };
+    return initial;
+  });
+  const [actualisation, setActualisation] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState(false);
   const [formes, setFormes] = useState<Record<string, FormeSelection>>({});
@@ -197,7 +230,12 @@ export default function StrategieFiche(props: StrategieFicheProps) {
       return;
     }
     setErreur(null);
-    setModele((m) => ({ ...m, lignes: m.lignes.filter((l) => l.id !== ligne.id) }));
+    setModele((m) => ({
+      ...m,
+      lignes: m.lignes.filter((l) => l.id !== ligne.id),
+      // Retirée du Long terme : jamais recréée d'office depuis Futur.
+      ...(ligne.origine ? { originesRetirees: ajouterRetrait(m.originesRetirees, ligne.origine) } : {}),
+    }));
   };
 
   const ajouterLigne = (direction: DirectionLigne) => {
@@ -286,6 +324,10 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           <label className="strategie-champ">
             <span>Première occurrence</span>
             <DateField value={ligne.dateDebut ?? ""} onChange={(v) => majLigne(ligne.id, { dateDebut: v || null })} effacable={false} />
+          </label>
+          <label className="strategie-champ">
+            <span>Jusqu&apos;au</span>
+            <DateField value={ligne.dateFin ?? ""} onChange={(v) => majLigne(ligne.id, { dateFin: v || null })} />
           </label>
           <label className="strategie-champ">
             <span>Répartition mensuelle</span>
@@ -808,6 +850,11 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           aria-label="Libellé"
           onChange={(e) => majLigne(ligne.id, { libelle: e.target.value })}
         />
+        {ligne.origine && (
+          <span className="strategie-ligne__origine" title="Issue de Futur — hypothèse indépendante : modifier Futur ne la change pas.">
+            Futur
+          </span>
+        )}
         {ligne.direction === "entree" && !cible && (
           <select value={ligne.nature ?? "ca"} aria-label="Nature de l'entrée" onChange={(e) => majLigne(ligne.id, { nature: e.target.value as "ca" | "autre" })}>
             <option value="ca">Chiffre d&apos;affaires</option>
@@ -901,6 +948,101 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     );
   };
 
+  // « Actualiser depuis Futur » : nouveautés, écarts, sources supprimées, correspondances possibles.
+  // Rien n'est écrit sans un clic ; rien n'est écrasé sans « Reprendre Futur ».
+  const futur = props.futur ?? null;
+  const etatActuel = useMemo(
+    () => (futur && !estScenario && actualisation ? etatFutur(modele, futur, { dateDepart, annees: anneesImport, nouvelId: () => crypto.randomUUID() }) : null),
+    [futur, estScenario, actualisation, modele, dateDepart, anneesImport]
+  );
+  const sourceDe = (cle: CleOrigine) => sourcesFutur(futur ?? { chargesFixes: [], rentreesRegulieres: [] }).find((x) => x.type === cle.type && x.source.id === cle.id) ?? null;
+  const resume = (cle: CleOrigine) => {
+    const src = sourceDe(cle);
+    return src ? resumeSource(src, formatMontant) : "";
+  };
+  const ajouterDepuisFutur = (ligne: LigneStrategique) => {
+    // Une charge calculée arrive avec sa base si celle-ci n'est pas encore dans le modèle.
+    const bases = ligne.mode === "calcule" && etatActuel ? etatActuel.nouvelles.filter((n) => ligne.sources?.ids.includes(n.id)) : [];
+    setModele((m) => ({ ...m, lignes: [...m.lignes, ...bases.filter((b) => !m.lignes.some((l) => l.id === b.id)), ligne] }));
+  };
+  const panneauFutur = () => {
+    if (!etatActuel) return null;
+    const { nouvelles, ecarts, supprimees, correspondances } = etatActuel;
+    const signalees = etatActuel.ecartees.filter((e) => !e.silencieuse);
+    const rien = nouvelles.length + ecarts.length + supprimees.length + signalees.length === 0;
+    return (
+      <div className="strategie-futur" aria-label="Actualiser depuis Futur">
+        {rien && <p className="fiabilite-note">Tout est à jour avec Futur.</p>}
+        {nouvelles.length > 0 && (
+          <ul className="strategie-futur__liste">
+            {nouvelles.map((n) => {
+              const correspondance = correspondances.find((c) => memeOrigine(c.origine, n.origine!));
+              const existante = correspondance ? modele.lignes.find((l) => l.id === correspondance.ligneId) : null;
+              return (
+                <li key={`${n.origine!.type}:${n.origine!.id}`}>
+                  <span>
+                    <strong>{n.libelle}</strong> — nouveau dans Futur ({resume(n.origine!)})
+                    {existante && <span className="strategie-futur__detail"> · semble déjà saisi : « {libelleLigne(existante)} », même montant</span>}
+                  </span>
+                  <span className="strategie-futur__actions">
+                    {existante && (
+                      <button type="button" className="btn-secondaire" onClick={() => majLigne(existante.id, { origine: n.origine })}>
+                        C&apos;est la même
+                      </button>
+                    )}
+                    <button type="button" className="btn-secondaire" onClick={() => ajouterDepuisFutur(n)}>
+                      Ajouter
+                    </button>
+                    <button type="button" className="btn-secondaire" onClick={() => setModele((m) => ({ ...m, originesRetirees: ajouterRetrait(m.originesRetirees, n.origine!) }))}>
+                      Ignorer
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {ecarts.length > 0 && (
+          <ul className="strategie-futur__liste">
+            {ecarts.map((e) => {
+              const ligne = modele.lignes.find((l) => l.id === e.ligneId)!;
+              return (
+                <li key={e.ligneId}>
+                  <span>
+                    <strong>{e.libelle}</strong> — modifiée dans Futur ({resume(ligne.origine!) || e.raison}). Vos hypothèses sont conservées.
+                  </span>
+                  <span className="strategie-futur__actions">
+                    {e.proposee && (
+                      <button type="button" className="btn-secondaire" onClick={() => setModele((m) => ({ ...m, lignes: m.lignes.map((l) => (l.id === e.ligneId ? e.proposee! : l)) }))}>
+                        Reprendre Futur
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-secondaire"
+                      onClick={() => {
+                        const src = sourceDe(ligne.origine!);
+                        if (src) majLigne(ligne.id, { origine: { ...ligne.origine!, empreinte: empreinteSource(src) } });
+                      }}
+                    >
+                      Garder mes hypothèses
+                    </button>
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {supprimees.length > 0 && (
+          <p className="fiabilite-note">Supprimées dans Futur, conservées ici : {supprimees.map((x) => `« ${x.libelle} »`).join(", ")}.</p>
+        )}
+        {signalees.length > 0 && (
+          <p className="fiabilite-note">Non reprises : {signalees.map((x) => `« ${x.libelle} » (${x.raison.replace(/\.$/, "")})`).join(" ; ")}.</p>
+        )}
+      </div>
+    );
+  };
+
   const section = (direction: DirectionLigne, titre: string, bouton: string) => (
     <section className="strategie-bloc" aria-label={titre}>
       <h4>{titre}</h4>
@@ -964,10 +1106,19 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             <p className="fiabilite-note">{EXPLICATION_SCENARIO}</p>
           </>
         ) : (
-          <p className="fiabilite-note">
-            Représentation économique globale de l&apos;entreprise telle qu&apos;elle est aujourd&apos;hui. Jusqu&apos;à 180 jours, Futur fait foi ;
-            au-delà, ces hypothèses prennent le relais. Elle est toujours incluse.
-          </p>
+          <>
+            <p className="fiabilite-note">
+              Représentation économique globale de l&apos;entreprise telle qu&apos;elle est aujourd&apos;hui. Jusqu&apos;à 180 jours, Futur fait foi ;
+              au-delà, ces hypothèses prennent le relais. Elle est toujours incluse.
+              {modele.lignes.some((l) => l.origine) && " Charges fixes et rentrées régulières reprises de Futur, montants tels quels (TTC si soumis à TVA) : ajustez-les en HT si besoin."}
+            </p>
+            {futur && (
+              <button type="button" className="btn-secondaire strategie-futur__bouton" aria-expanded={actualisation} onClick={() => setActualisation((a) => !a)}>
+                Actualiser depuis Futur
+              </button>
+            )}
+            {panneauFutur()}
+          </>
         )}
       </section>
 

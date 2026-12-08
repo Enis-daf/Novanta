@@ -6943,3 +6943,41 @@ button.passe-cible--lien:focus-visible,
 .strategie-effets__induit td {
   color: var(--couleur-texte-secondaire);
 }
+
+/* Long terme — reprise depuis Futur (Activité actuelle) */
+.strategie-ligne__origine {
+  font-size: 0.72em;
+  color: var(--couleur-texte-secondaire);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: help;
+}
+.strategie-futur__bouton {
+  align-self: flex-start;
+  margin-top: var(--space-2);
+}
+.strategie-futur {
+  margin-top: var(--space-2);
+  font-size: 0.9em;
+}
+.strategie-futur__liste {
+  list-style: none;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+}
+.strategie-futur__liste li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+.strategie-futur__actions {
+  display: flex;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+.strategie-futur__detail {
+  color: var(--couleur-texte-secondaire);
+}
