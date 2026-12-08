@@ -86,6 +86,7 @@ export function nouvelleLigne(direction: LigneStrategique["direction"], dateDepa
     repartition: null,
     montantInitial: null,
     etage: null,
+    cible: null,
   };
 }
 

@@ -6850,31 +6850,96 @@ button.passe-cible--lien:focus-visible,
 .strategie-pnl {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
+/* Niveau 2 : catégories (étages), repliées par défaut. */
+.strategie-pnl__categorie th,
+.strategie-pnl__categorie td {
+  font-weight: 400;
+}
+.strategie-pnl__chevron {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.strategie-pnl__chevron:focus-visible {
+  outline: 2px solid var(--couleur-texte);
+  outline-offset: 2px;
+}
+.strategie-pnl__chevron > span {
+  display: inline-block;
+  width: 0.9em;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__sans-chevron {
+  padding-left: calc(0.9em + 6px);
+}
+/* Niveau 3 : lignes qui composent une catégorie. */
+.strategie-pnl__detail th,
+.strategie-pnl__detail td {
+  font-size: 0.82em;
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__detail th {
+  padding-left: calc(0.9em + 18px);
+}
+/* Niveau 1 : soldes. */
 .strategie-pnl__solde th,
 .strategie-pnl__solde td {
   font-weight: 600;
   border-top: 1px solid var(--couleur-filet);
 }
+.strategie-pnl__ebitda th,
+.strategie-pnl__ebitda td {
+  font-size: 1.08em;
+  font-weight: 700;
+  border-top: 2px solid var(--couleur-texte);
+  padding-top: 10px;
+}
 .strategie-pnl__ratio th,
 .strategie-pnl__ratio td {
-  font-size: 0.8em;
+  font-size: 0.78em;
   color: var(--couleur-texte-secondaire);
   font-weight: 400;
 }
-.strategie-pnl__incomplet {
-  color: var(--couleur-accent-fonce);
+.strategie-pnl__ratio--ebitda th,
+.strategie-pnl__ratio--ebitda td {
+  font-size: 0.82em;
+  color: var(--couleur-texte);
 }
-.strategie-pnl__hors th[scope="rowgroup"] {
-  text-align: left;
-  padding-top: 14px;
+/* Informations secondaires : discrètes, jamais au niveau des soldes. */
+.strategie-pnl__secondaire th,
+.strategie-pnl__secondaire td {
   font-size: 0.8em;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__marque {
+  margin-left: 2px;
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__note {
+  margin: 0;
+  font-size: 0.78em;
   color: var(--couleur-texte-secondaire);
 }
 .strategie-etage--a-classer {
   color: var(--couleur-texte-secondaire);
   font-style: italic;
+}
+
+/* Long terme — effets d'un scénario sur l'Activité actuelle (fiche scénario) */
+.strategie-effets__nature,
+.strategie-sources__avertissement {
+  color: var(--couleur-texte-secondaire);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+.strategie-effets__induit th,
+.strategie-effets__induit td {
+  color: var(--couleur-texte-secondaire);
 }

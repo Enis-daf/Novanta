@@ -17,7 +17,7 @@ function annuelle(id: string, direction: "entree" | "sortie", montants: Record<s
   return {
     id, direction, libelle: id, mode: "annuel", nature: direction === "entree" ? "ca" : null, dateDebut: "2027-01-10", dateFin: null,
     modeMontants: "saisie", montantsAnnuels: montants, croissance: null, ponderations: null, repartitionRef: null, montant: null,
-    sources: null, taux: null, decalage: "meme_periode", repartition: null, montantInitial: null, etage: null, ...extra,
+    sources: null, taux: null, decalage: "meme_periode", repartition: null, montantInitial: null, etage: null, cible: null, ...extra,
   };
 }
 

@@ -1,15 +1,19 @@
 import { libelleEtagePnl } from "./pastCategoryMapping";
 import { LIBELLE_A_CLASSER } from "./futurPnl";
 import type { ResultatEntreprise } from "./strategieConsolidation";
-import { estLigneCa, ResultatModele, sommeAnnee } from "./strategieMoteur";
+import { cibleDe, estLigneCa, lignesCiblees, niveauBfrResultat, ResultatModele, Serie, sommeAnnee } from "./strategieMoteur";
 
 // P&L analytique annuel du Long terme. Fonctions pures.
 //
 // Même lecture économique que Passé : mêmes étages (lib/pastCategoryMapping.ts::ETAGES_PNL, mêmes
 // libellés), mêmes soldes et même convention (Marge brute = CA + Coûts directs, Marge contributive =
-// Marge brute + Autres coûts variables, EBITDA = Marge contributive + Coûts de structure ; coûts
-// négatifs ; ratios rapportés au CA). Seul le premier étage change de nom : ici un chiffre
-// d'affaires économique, là-bas des encaissements bancaires.
+// Marge brute + Autres coûts variables, EBITDA = Marge contributive + Coûts de structure — la
+// définition de lib/pastHtEstime.ts ; coûts négatifs ; ratios rapportés au CA). Seul le premier étage
+// change de nom : ici un chiffre d'affaires économique, là-bas des encaissements bancaires.
+//
+// Trois niveaux : soldes (toujours visibles), catégories (étages), lignes qui les composent (détail).
+// L'Extra P&L n'est pas affiché dans cette vue de dirigeant (sous l'EBITDA, il ne change aucun
+// solde) ; ses flux restent dans la trésorerie.
 //
 // Le P&L repose sur les HYPOTHÈSES économiques annuelles (Activité actuelle consolidée + scénarios
 // actifs, effets directs et indirects), jamais sur les flux de trésorerie : la frontière J+180 ne
@@ -21,25 +25,25 @@ import { estLigneCa, ResultatModele, sommeAnnee } from "./strategieMoteur";
 
 export const LIBELLE_CA = "Chiffre d'affaires";
 
-export type CleLignePnl =
-  | "ca"
-  | "gross_margin"
-  | "marge_brute"
-  | "contribution_margin"
-  | "marge_contributive"
-  | "ebitda"
-  | "ebitda_solde"
-  | "extra_pnl"
-  | "a_classer";
+export type CleLignePnl = "ca" | "gross_margin" | "marge_brute" | "contribution_margin" | "marge_contributive" | "ebitda" | "ebitda_solde" | "a_classer";
+
+/** Ligne qui compose une catégorie (niveau 3). Clé : modèle et ligne. */
+export interface DetailPnl {
+  cle: string;
+  libelle: string;
+  valeurs: Record<number, number>;
+}
 
 export interface LignePnl {
   cle: CleLignePnl;
   libelle: string;
-  niveau: "titre" | "cout" | "solde";
+  // categorie : étage (CA, coûts), dépliable ; solde : agrégat ; secondaire : information discrète.
+  niveau: "categorie" | "solde" | "secondaire";
   valeurs: Record<number, number>;
   ratios?: Record<number, number | null>; // soldes : rapportés au CA
   // Soldes : une dépense « À classer » cette année-là pourrait les modifier.
   incomplet?: Record<number, boolean>;
+  details?: DetailPnl[]; // catégories : lignes non nulles qui la composent
 }
 
 export type CleHorsPnl = "autres_entrees" | "financement" | "emprunts_versements" | "emprunts_capital" | "emprunts_interets" | "bfr";
@@ -68,15 +72,24 @@ function contributeurs(entreprise: ResultatEntreprise): ResultatModele[] {
   return [...(entreprise.activite ? [entreprise.activite] : []), ...entreprise.scenarios.values()];
 }
 
+type Categorie = "ca" | "gross_margin" | "contribution_margin" | "ebitda" | "extra_pnl" | "a_classer";
+
+/** Série d'une ligne pour le P&L : CA de l'Activité actuelle avec les modifications des scénarios ; part non rattachée pour un scénario. */
+function seriePnl(resultat: ResultatModele, ligneId: string, ca: boolean): Serie | null {
+  if (resultat.modele.type === "activite") return (ca ? resultat.consolidees.get(ligneId) : null) ?? resultat.propres.get(ligneId) ?? null;
+  return resultat.propres.get(ligneId) ?? null;
+}
+
 export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): PnlLongTerme {
-  const ca = zeros(annees);
-  const couts: Record<"gross_margin" | "contribution_margin" | "ebitda" | "extra_pnl" | "a_classer", Record<number, number>> = {
+  const totaux: Record<Categorie, Record<number, number>> = {
+    ca: zeros(annees),
     gross_margin: zeros(annees),
     contribution_margin: zeros(annees),
     ebitda: zeros(annees),
     extra_pnl: zeros(annees),
     a_classer: zeros(annees),
   };
+  const details: Record<Categorie, DetailPnl[]> = { ca: [], gross_margin: [], contribution_margin: [], ebitda: [], extra_pnl: [], a_classer: [] };
   const hors: Record<CleHorsPnl, Record<number, number>> = {
     autres_entrees: zeros(annees),
     financement: zeros(annees),
@@ -87,23 +100,41 @@ export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): 
   };
 
   for (const resultat of contributeurs(entreprise)) {
+    const scenario = resultat.modele.type === "scenario";
     for (const ligne of resultat.modele.lignes) {
-      const serie = resultat.propres.get(ligne.id);
+      const ca = estLigneCa(ligne);
+      const serie = seriePnl(resultat, ligne.id, ca);
       if (!serie) continue;
+      // Scénario : la part d'une modification rattachée à un CA de l'Activité actuelle est déjà dans
+      // ce CA (détail) ; seule la part non rattachée (nouvelle source) apparaît sous le scénario.
+      const rattachee = scenario ? resultat.attribuees.get(ligne.id) : undefined;
+      const categorie: Categorie | null =
+        ligne.direction === "entree" ? (ca ? "ca" : null) : ligne.etage === "financing" ? null : ((ligne.etage ?? "a_classer") as Categorie);
+      const valeurs = zeros(annees);
       for (const annee of annees) {
         const montant = sommeAnnee(serie, annee);
         if (montant === 0) continue;
         if (ligne.direction === "entree") {
-          if (estLigneCa(ligne)) ca[annee] += montant;
-          else hors.autres_entrees[annee] += montant;
+          if (ca) {
+            const net = arrondir(montant - (rattachee ? sommeAnnee(rattachee, annee) : 0));
+            totaux.ca[annee] += net;
+            valeurs[annee] = net;
+          } else hors.autres_entrees[annee] += montant;
         } else if (ligne.etage === "financing") hors.financement[annee] -= montant;
-        else couts[ligne.etage ?? "a_classer"][annee] -= montant;
+        else {
+          totaux[categorie!][annee] -= montant;
+          valeurs[annee] = arrondir(-montant);
+        }
+      }
+      if (categorie && annees.some((a) => valeurs[a] !== 0)) {
+        const nom = ligne.libelle.trim() || "(sans libellé)";
+        details[categorie].push({ cle: `${resultat.modele.id}:${ligne.id}`, libelle: scenario ? `${nom} — ${resultat.modele.nom.trim() || "scénario"}` : nom, valeurs });
       }
     }
     // Trésorerie hors P&L : BFR et emprunts, tels que le moteur les date (dans l'horizon calculé).
     for (const f of resultat.flux) {
       const annee = Number(f.date.slice(0, 4));
-      if (!(annee in ca)) continue;
+      if (!(annee in totaux.ca)) continue;
       if (f.nature === "bfr") hors.bfr[annee] += f.montant;
       else if (f.nature === "emprunt_versement") hors.emprunts_versements[annee] += f.montant;
       else if (f.nature === "emprunt_capital") hors.emprunts_capital[annee] += f.montant;
@@ -111,27 +142,34 @@ export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): 
     }
   }
 
+  const ca = totaux.ca;
   const ratio = (v: Record<number, number>) => Object.fromEntries(annees.map((a) => [a, ca[a] === 0 ? null : arrondir(v[a]) / arrondir(ca[a])]));
   const somme = (...parts: Record<number, number>[]) => Object.fromEntries(annees.map((a) => [a, arrondir(parts.reduce((t, p) => t + p[a], 0))]));
   const arrondis = (v: Record<number, number>) => Object.fromEntries(annees.map((a) => [a, arrondir(v[a])]));
-  const incomplet = Object.fromEntries(annees.map((a) => [a, arrondir(couts.a_classer[a]) !== 0]));
+  const incomplet = Object.fromEntries(annees.map((a) => [a, arrondir(totaux.a_classer[a]) !== 0]));
 
-  const margeBrute = somme(ca, couts.gross_margin);
-  const margeContributive = somme(margeBrute, couts.contribution_margin);
-  const ebitda = somme(margeContributive, couts.ebitda);
+  const margeBrute = somme(ca, totaux.gross_margin);
+  const margeContributive = somme(margeBrute, totaux.contribution_margin);
+  const ebitda = somme(margeContributive, totaux.ebitda);
+  const categorie = (cle: Exclude<Categorie, "extra_pnl">, libelle: string, niveau: LignePnl["niveau"] = "categorie"): LignePnl => ({
+    cle,
+    libelle,
+    niveau,
+    valeurs: arrondis(totaux[cle]),
+    details: details[cle],
+  });
 
   const lignes: LignePnl[] = [
-    { cle: "ca", libelle: LIBELLE_CA, niveau: "titre", valeurs: arrondis(ca) },
-    { cle: "gross_margin", libelle: libelleEtagePnl("gross_margin"), niveau: "cout", valeurs: arrondis(couts.gross_margin) },
+    categorie("ca", LIBELLE_CA),
+    categorie("gross_margin", libelleEtagePnl("gross_margin")),
     { cle: "marge_brute", libelle: "Marge brute", niveau: "solde", valeurs: margeBrute, ratios: ratio(margeBrute), incomplet },
-    { cle: "contribution_margin", libelle: libelleEtagePnl("contribution_margin"), niveau: "cout", valeurs: arrondis(couts.contribution_margin) },
+    categorie("contribution_margin", libelleEtagePnl("contribution_margin")),
     { cle: "marge_contributive", libelle: "Marge contributive", niveau: "solde", valeurs: margeContributive, ratios: ratio(margeContributive), incomplet },
-    { cle: "ebitda", libelle: libelleEtagePnl("ebitda"), niveau: "cout", valeurs: arrondis(couts.ebitda) },
+    categorie("ebitda", libelleEtagePnl("ebitda")),
     { cle: "ebitda_solde", libelle: "EBITDA", niveau: "solde", valeurs: ebitda, ratios: ratio(ebitda), incomplet },
-    { cle: "extra_pnl", libelle: libelleEtagePnl("extra_pnl"), niveau: "cout", valeurs: arrondis(couts.extra_pnl) },
   ];
   const aClasser = annees.some((a) => incomplet[a]);
-  if (aClasser) lignes.push({ cle: "a_classer", libelle: `Dépenses ${LIBELLE_A_CLASSER.toLowerCase()}`, niveau: "cout", valeurs: arrondis(couts.a_classer) });
+  if (aClasser) lignes.push(categorie("a_classer", `Dépenses ${LIBELLE_A_CLASSER.toLowerCase()}`, "secondaire"));
 
   const LIBELLES_HORS: Record<CleHorsPnl, string> = {
     autres_entrees: "Autres entrées (subventions, apports, cessions…)",
@@ -148,17 +186,33 @@ export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): 
   return { annees, lignes, horsPnl, aClasser };
 }
 
-/** Écart avec − sans, ligne à ligne (ratios : écart en points de CA). Fiche d'un scénario. */
+function ecartValeurs(annees: number[], a?: Record<number, number>, b?: Record<number, number>): Record<number, number> {
+  return Object.fromEntries(annees.map((an) => [an, arrondir((a?.[an] ?? 0) - (b?.[an] ?? 0))]));
+}
+
+/** Écart avec − sans, ligne à ligne et détail compris (ratios : écart en points de CA). Fiche d'un scénario. */
 export function ecartPnl(avec: PnlLongTerme, sans: PnlLongTerme): PnlLongTerme {
   const annees = avec.annees;
   const parCle = new Map(sans.lignes.map((l) => [l.cle, l]));
   const lignes = avec.lignes.map((l) => {
     const s = parCle.get(l.cle);
-    const valeurs = Object.fromEntries(annees.map((a) => [a, arrondir(l.valeurs[a] - (s?.valeurs[a] ?? 0))]));
+    const valeurs = ecartValeurs(annees, l.valeurs, s?.valeurs);
     const ratios = l.ratios
       ? Object.fromEntries(annees.map((a) => [a, l.ratios![a] === null || s?.ratios?.[a] === null || s?.ratios?.[a] === undefined ? null : l.ratios![a]! - s.ratios[a]!]))
       : undefined;
-    return { ...l, valeurs, ...(ratios ? { ratios } : {}) };
+    let details: DetailPnl[] | undefined;
+    if (l.details) {
+      const sansDetails = new Map((s?.details ?? []).map((d) => [d.cle, d]));
+      const cles = [...new Set([...l.details.map((d) => d.cle), ...sansDetails.keys()])];
+      details = cles
+        .map((cle) => {
+          const a = l.details!.find((d) => d.cle === cle);
+          const b = sansDetails.get(cle);
+          return { cle, libelle: (a ?? b)!.libelle, valeurs: ecartValeurs(annees, a?.valeurs, b?.valeurs) };
+        })
+        .filter((d) => annees.some((an) => d.valeurs[an] !== 0));
+    }
+    return { ...l, valeurs, ...(ratios ? { ratios } : {}), ...(details ? { details } : {}) };
   });
   const horsSans = new Map(sans.horsPnl.map((l) => [l.cle, l]));
   const cles = [...new Set([...avec.horsPnl.map((l) => l.cle), ...sans.horsPnl.map((l) => l.cle)])];
@@ -166,8 +220,65 @@ export function ecartPnl(avec: PnlLongTerme, sans: PnlLongTerme): PnlLongTerme {
     .map((cle) => {
       const a = avec.horsPnl.find((l) => l.cle === cle);
       const s = horsSans.get(cle);
-      return { cle, libelle: (a ?? s)!.libelle, valeurs: Object.fromEntries(annees.map((an) => [an, arrondir((a?.valeurs[an] ?? 0) - (s?.valeurs[an] ?? 0))])) };
+      return { cle, libelle: (a ?? s)!.libelle, valeurs: ecartValeurs(annees, a?.valeurs, s?.valeurs) };
     })
     .filter((l) => annees.some((an) => l.valeurs[an] !== 0));
   return { annees, lignes, horsPnl, aClasser: avec.aClasser || sans.aClasser };
+}
+
+// ------------------------------------------------------------------------------------------------
+// Effets d'un scénario sur l'Activité actuelle (fiche du scénario)
+// ------------------------------------------------------------------------------------------------
+
+export interface EffetLigne {
+  id: string;
+  libelle: string;
+  nature: "ca" | "entree" | "charge";
+  modifiee: boolean; // CA modifié directement par le scénario (sinon : effet induit, calculé)
+  valeurs: Record<number, number>; // avec − sans, montant économique de l'année (charge : + = hausse)
+}
+
+export interface EffetsScenario {
+  lignes: EffetLigne[];
+  bfr: Record<number, number> | null; // BFR cible en fin d'année, avec − sans
+  nonRepercutes: string[]; // dépendances des CA modifiés dont le suivi des scénarios est décoché
+}
+
+/**
+ * Effets du scénario sur chaque ligne de l'Activité actuelle (avec − sans, tout recalculé dans les
+ * deux configurations), en années entières : les CA qu'il modifie et ce que le moteur en déduit
+ * (charges, CA calculés, BFR). Rien à ressaisir dans le scénario.
+ */
+export function effetsSurActivite(avec: ResultatEntreprise, sans: ResultatEntreprise, scenarioId: string, annees: number[]): EffetsScenario {
+  const a = avec.activite;
+  const s = sans.activite;
+  const scenario = avec.scenarios.get(scenarioId)?.modele;
+  if (!a || !s || !scenario) return { lignes: [], bfr: null, nonRepercutes: [] };
+  const modifiees = new Set(
+    scenario.lignes.flatMap((l) => {
+      const cible = cibleDe(l, a.modele.lignes);
+      return cible ? lignesCiblees(cible, a.modele.lignes) : [];
+    })
+  );
+  const lignes: EffetLigne[] = [];
+  for (const ligne of a.modele.lignes) {
+    const avecSerie = (estLigneCa(ligne) ? a.consolidees : a.propres).get(ligne.id);
+    const sansSerie = (estLigneCa(ligne) ? s.consolidees : s.propres).get(ligne.id);
+    const valeurs = Object.fromEntries(annees.map((an) => [an, arrondir((avecSerie ? sommeAnnee(avecSerie, an) : 0) - (sansSerie ? sommeAnnee(sansSerie, an) : 0))]));
+    if (!annees.some((an) => valeurs[an] !== 0)) continue;
+    lignes.push({
+      id: ligne.id,
+      libelle: ligne.libelle.trim() || "(sans libellé)",
+      nature: ligne.direction === "sortie" ? "charge" : estLigneCa(ligne) ? "ca" : "entree",
+      modifiee: modifiees.has(ligne.id),
+      valeurs,
+    });
+  }
+  lignes.sort((x, y) => Number(y.modifiee) - Number(x.modifiee));
+  const bfr = a.bfr ? Object.fromEntries(annees.map((an) => [an, arrondir(niveauBfrResultat(a, `${an}-12-31`) - niveauBfrResultat(s, `${an}-12-31`))])) : null;
+  const nonRepercutes = a.modele.lignes
+    .filter((l) => l.mode === "calcule" && l.sources?.perimetre === "modele" && l.sources.type === "lignes" && !l.sources.inclureScenarios && l.sources.ids.some((id) => modifiees.has(id)))
+    .map((l) => l.libelle.trim() || "(sans libellé)");
+  if (a.modele.bfr?.sources.type === "lignes" && !a.modele.bfr.sources.inclureScenarios && a.modele.bfr.sources.ids.some((id) => modifiees.has(id))) nonRepercutes.push("BFR");
+  return { lignes, bfr: bfr && annees.some((an) => bfr[an] !== 0) ? bfr : null, nonRepercutes };
 }

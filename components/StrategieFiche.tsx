@@ -10,11 +10,14 @@ import { formatMontant } from "@/lib/format";
 import { repartitionUniforme, totalPonderations } from "@/lib/saisonnalite";
 import { analyserScenario, FluxDate, projectionStrategique, RubriqueImpact } from "@/lib/strategieConsolidation";
 import { validerModele } from "@/lib/strategieApi";
-import { ecartPnl, pnlLongTerme } from "@/lib/strategiePnl";
+import { ecartPnl, effetsSurActivite, pnlLongTerme } from "@/lib/strategiePnl";
 import { GROUPES_ETAGE, LIBELLE_A_CLASSER } from "@/lib/futurPnl";
 import {
   aRepartition,
+  CibleCa,
+  cibleDe,
   croissanceDepuisSaisie,
+  estLigneCa,
   DirectionLigne,
   EtageLongTerme,
   EmpruntStrategique,
@@ -65,7 +68,18 @@ function libelleLigne(l: LigneStrategique): string {
 // financement — puis, pour un scénario seulement, ses résultats propres (avec / sans ce scénario,
 // les autres scénarios actifs restant inclus) et la décomposition de son impact économique.
 export default function StrategieFiche(props: StrategieFicheProps) {
-  const { accessToken, initial, estNouveau, modeles, soldeInitial, dateDepart, fluxTactiques, horizon, selecteurHorizon, onRetour, onEnregistre } = props;
+  const { accessToken, estNouveau, modeles, soldeInitial, dateDepart, fluxTactiques, horizon, selecteurHorizon, onRetour, onEnregistre } = props;
+  // Scénario : chaque ligne de CA dit explicitement si elle est une nouvelle source ou modifie un CA
+  // existant. Une ligne enregistrée avant ce choix est présentée telle que le moteur la calcule déjà
+  // (lib/strategieMoteur.ts::cibleDe) — rien ne change tant qu'on ne la modifie pas.
+  const initial = useMemo<ModeleStrategique>(() => {
+    if (props.initial.type !== "scenario") return props.initial;
+    const lignesActivite = modeles.find((m) => m.type === "activite")?.lignes ?? [];
+    return {
+      ...props.initial,
+      lignes: props.initial.lignes.map((l) => (estLigneCa(l) && l.mode !== "ponctuel" && l.cible === null ? { ...l, cible: cibleDe(l, lignesActivite) ?? "aucune" } : l)),
+    };
+  }, [props.initial, modeles]);
   const [modele, setModele] = useState<ModeleStrategique>(initial);
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState(false);
@@ -95,6 +109,8 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     const annees = [...new Set(analyse.avec.mois.map((m) => Number(m.cle.slice(0, 4))))];
     return ecartPnl(pnlLongTerme(analyse.avec.entreprise, annees), pnlLongTerme(analyse.sans.entreprise, annees));
   }, [analyse]);
+  // Effets du scénario sur l'Activité actuelle, recalculés avec / sans (années entières).
+  const effets = useMemo(() => (analyse && pnlEcart ? effetsSurActivite(analyse.avec.entreprise, analyse.sans.entreprise, modele.id, pnlEcart.annees) : null), [analyse, pnlEcart, modele.id]);
   const anomalies = (analyse?.avec.anomalies ?? projectionActivite?.anomalies ?? []).filter((a) => a.modeleId === modele.id);
 
   const sauvegarder = async (): Promise<boolean> => {
@@ -165,7 +181,10 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     if (modele.bfr?.sources.type === "lignes" && modele.bfr.sources.ids.includes(id)) usages.push("base du BFR");
     if (!estScenario) {
       for (const s of modeles.filter((x) => x.type === "scenario")) {
-        if (s.lignes.some((l) => l.sources?.perimetre === "activite" && l.sources.type === "lignes" && l.sources.ids.includes(id))) usages.push(`scénario « ${s.nom} »`);
+        const utilise = s.lignes.some(
+          (l) => (l.sources?.perimetre === "activite" && l.sources.type === "lignes" && l.sources.ids.includes(id)) || (l.cible && l.cible !== "aucune" && l.cible.type === "lignes" && l.cible.ids.includes(id))
+        );
+        if (utilise) usages.push(`scénario « ${s.nom} »`);
       }
     }
     return usages;
@@ -182,7 +201,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
   };
 
   const ajouterLigne = (direction: DirectionLigne) => {
-    const ligne = nouvelleLigne(direction, dateDepart);
+    const ligne = { ...nouvelleLigne(direction, dateDepart), ...(estScenario && direction === "entree" ? { cible: "aucune" as const } : {}) };
     setModele((m) => ({ ...m, lignes: [...m.lignes, ligne] }));
     setAFocaliser(ligne.id);
   };
@@ -216,6 +235,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
       decalage: "meme_periode",
       repartition: mode === "calcule" ? "variable" : null,
       montantInitial: null,
+      ...(mode === "ponctuel" && ligne.cible !== null ? { cible: "aucune" as const } : {}),
     });
   };
 
@@ -540,15 +560,243 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         ) : (
           <p className="fiabilite-note">{explicationCalculee({ ...ligne, repartition }, libelleBase(ligne))}</p>
         )}
-        {ligne.decalage === "meme_periode" && estScenario && ligne.sources?.perimetre === "activite" && ligne.direction === "entree" && (
-          <p className="fiabilite-note">Variation du CA de référence : +10 % ajoute 10 % de la base, −20 % la retire. Le CA consolidé vaut référence + variation.</p>
+        {estScenario && estLigneCa(ligne) && ligne.sources?.perimetre === "activite" && (
+          <p className="fiabilite-note">Nouvelle source calculée sur le CA de l&apos;Activité actuelle : elle ne le modifie pas. Pour le modifier, choisissez « Modifier un CA existant ».</p>
         )}
       </>
     );
   };
 
-  const editeurLigne = (ligne: LigneStrategique) => (
+  // « Modifier un CA existant » : CA concerné (lignes de CA de l'Activité actuelle ou CA total de
+  // référence), variation en euros (montants annuels, répartition du CA concerné par défaut) ou en %.
+  const casActivite = useMemo(() => (activite?.lignes ?? []).filter(estLigneCa), [activite]);
+  const cibleDeLigne = (ligne: LigneStrategique): CibleCa | null => (ligne.cible && ligne.cible !== "aucune" ? ligne.cible : null);
+  const majCible = (ligne: LigneStrategique, cible: CibleCa) =>
+    majLigne(ligne.id, {
+      cible,
+      ...(ligne.mode === "calcule" ? { sources: { type: cible.type, ids: cible.ids, perimetre: "activite" as const, inclureScenarios: false } } : {}),
+    });
+  const changerIntention = (ligne: LigneStrategique, modifier: boolean) => {
+    if (!modifier) {
+      majLigne(ligne.id, { cible: "aucune" });
+      return;
+    }
+    const cible: CibleCa = { type: "lignes", ids: casActivite.length === 1 ? [casActivite[0].id] : [], profil: "cible" };
+    if (ligne.mode === "calcule") {
+      majLigne(ligne.id, {
+        nature: "ca",
+        cible,
+        sources: { type: cible.type, ids: cible.ids, perimetre: "activite", inclureScenarios: false },
+        decalage: "meme_periode",
+        repartition: "variable",
+        dateDebut: null,
+        dateFin: null,
+        montantInitial: null,
+      });
+    } else {
+      majLigne(ligne.id, {
+        nature: "ca",
+        cible,
+        mode: "annuel",
+        dateDebut: ligne.dateDebut ?? `${dateDepart.slice(0, 4)}-01-01`,
+        montantsAnnuels: ligne.montantsAnnuels ?? {},
+        montant: null,
+        ponderations: null,
+        repartitionRef: null,
+      });
+    }
+  };
+  const changerVariation = (ligne: LigneStrategique, cible: CibleCa, enPourcentage: boolean) => {
+    if (enPourcentage === (ligne.mode === "calcule")) return;
+    if (enPourcentage)
+      majLigne(ligne.id, {
+        mode: "calcule",
+        cible: { ...cible, profil: "cible" },
+        sources: { type: cible.type, ids: cible.ids, perimetre: "activite", inclureScenarios: false },
+        taux: ligne.taux ?? 0,
+        decalage: "meme_periode",
+        repartition: "variable",
+        dateDebut: null,
+        dateFin: null,
+        montantsAnnuels: null,
+        croissance: null,
+        modeMontants: "saisie",
+        ponderations: null,
+        repartitionRef: null,
+      });
+    else
+      majLigne(ligne.id, {
+        mode: "annuel",
+        cible: { ...cible, profil: "cible" },
+        sources: null,
+        taux: null,
+        repartition: null,
+        dateDebut: `${dateDepart.slice(0, 4)}-01-01`,
+        montantsAnnuels: {},
+        ponderations: null,
+        repartitionRef: null,
+      });
+  };
+
+  const editeurModification = (ligne: LigneStrategique, cible: CibleCa) => {
+    const forme = formes[`cible-${ligne.id}`] ?? (cible.type === "ca_total" ? "ca_total" : cible.ids.length > 1 ? "plusieurs" : "une");
+    const enPourcentage = ligne.mode === "calcule";
+    const nomCible =
+      cible.type === "ca_total" ? "du CA total de référence" : cible.ids.length === 1 ? `de « ${libelleLigne(casActivite.find((l) => l.id === cible.ids[0]) ?? ligne)} »` : "des CA concernés";
+    const valeurRepartition = cible.profil === "cible" ? "cible" : ligne.ponderations ? "personnalisee" : "uniforme";
+    return (
+      <>
+        <div className="strategie-ligne__options">
+          <div className="strategie-champ">
+            <span>CA concerné</span>
+            <div className="selecteur" role="radiogroup" aria-label="CA concerné">
+              {(
+                [
+                  ["une", "Une ligne"],
+                  ["plusieurs", "Plusieurs lignes"],
+                  ["ca_total", "CA total de référence"],
+                ] as const
+              ).map(([cle, texte]) => (
+                <button
+                  key={cle}
+                  type="button"
+                  role="radio"
+                  aria-checked={forme === cle}
+                  className={`btn-secondaire${forme === cle ? " btn-module--actif" : ""}`}
+                  onClick={() => {
+                    setFormes((x) => ({ ...x, [`cible-${ligne.id}`]: cle }));
+                    majCible(ligne, cle === "ca_total" ? { ...cible, type: "ca_total", ids: [] } : { ...cible, type: "lignes", ids: cle === "une" ? cible.ids.slice(0, 1) : cible.ids });
+                  }}
+                >
+                  {texte}
+                </button>
+              ))}
+            </div>
+          </div>
+          {forme === "une" && (
+            <label className="strategie-champ">
+              <span>Ligne de CA</span>
+              <select value={cible.ids[0] ?? ""} onChange={(e) => majCible(ligne, { ...cible, type: "lignes", ids: e.target.value ? [e.target.value] : [] })}>
+                <option value="">Choisir un CA</option>
+                {casActivite.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {libelleLigne(l)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        {forme === "plusieurs" && (
+          <fieldset className="strategie-sources__liste">
+            <legend className="visuellement-masque">CA concernés</legend>
+            {casActivite.map((l) => (
+              <label key={l.id} className="strategie-sources__case">
+                <input
+                  type="checkbox"
+                  checked={cible.ids.includes(l.id)}
+                  onChange={(e) => majCible(ligne, { ...cible, type: "lignes", ids: e.target.checked ? [...cible.ids, l.id] : cible.ids.filter((x) => x !== l.id) })}
+                />
+                {libelleLigne(l)}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        <div className="strategie-ligne__options">
+          <div className="strategie-champ">
+            <span>Variation</span>
+            <div className="selecteur" role="radiogroup" aria-label="Variation">
+              {(
+                [
+                  [false, "En euros"],
+                  [true, "En %"],
+                ] as const
+              ).map(([pct, texte]) => (
+                <button
+                  key={texte}
+                  type="button"
+                  role="radio"
+                  aria-checked={enPourcentage === pct}
+                  className={`btn-secondaire${enPourcentage === pct ? " btn-module--actif" : ""}`}
+                  onClick={() => changerVariation(ligne, cible, pct)}
+                >
+                  {texte}
+                </button>
+              ))}
+            </div>
+          </div>
+          {enPourcentage && (
+            <label className="strategie-champ">
+              <span>Variation (%)</span>
+              <input type="number" step={0.5} value={ligne.taux ?? ""} onChange={(e) => majLigne(ligne.id, { taux: nombreSaisi(e.target.value) })} />
+            </label>
+          )}
+          {!enPourcentage && (
+            <>
+              <label className="strategie-champ">
+                <span>À partir du</span>
+                <DateField value={ligne.dateDebut ?? ""} onChange={(v) => majLigne(ligne.id, { dateDebut: v || null })} effacable={false} />
+              </label>
+              <label className="strategie-champ">
+                <span>Répartition mensuelle</span>
+                <select
+                  value={valeurRepartition}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v === "cible") majLigne(ligne.id, { cible: { ...cible, profil: "cible" }, ponderations: null, repartitionRef: null });
+                    else if (v === "uniforme") majLigne(ligne.id, { cible: { ...cible, profil: "propre" }, ponderations: null, repartitionRef: null });
+                    else majLigne(ligne.id, { cible: { ...cible, profil: "propre" }, ponderations: repartitionUniforme().map((p) => Math.round(p * 100) / 100), repartitionRef: null });
+                  }}
+                >
+                  <option value="cible">Identique au CA concerné</option>
+                  <option value="uniforme">Uniforme (1/12 par mois)</option>
+                  <option value="personnalisee">Personnalisée</option>
+                </select>
+              </label>
+            </>
+          )}
+        </div>
+        {!enPourcentage && editeurMontants(ligne)}
+        {!enPourcentage && cible.profil === "propre" && ligne.ponderations && editeurRepartition(ligne)}
+        <p className="fiabilite-note">
+          {enPourcentage
+            ? `Chaque mois : ${ligne.taux ?? 0} % ${nomCible} du même mois (même saisonnalité).`
+            : cible.profil === "cible"
+              ? `Chaque montant annuel suit la répartition mensuelle ${nomCible}${cible.type === "lignes" && cible.ids.length === 1 ? "" : ", au prorata de leurs montants"}.`
+              : `Chaque montant annuel est réparti selon la répartition choisie${cible.type === "lignes" && cible.ids.length === 1 ? "" : ", puis rattaché aux CA concernés au prorata de leurs montants"}.`}{" "}
+          Les charges, le BFR et les CA calculés sur ce CA suivent automatiquement : ne les ressaisissez pas.
+        </p>
+      </>
+    );
+  };
+
+  const editeurLigne = (ligne: LigneStrategique) => {
+    const intentionVisible = estScenario && ligne.direction === "entree" && ligne.nature !== "autre";
+    const cible = cibleDeLigne(ligne);
+    return (
     <div key={ligne.id} className="strategie-ligne">
+      {intentionVisible && (
+        <div className="selecteur" role="radiogroup" aria-label="Impact sur le CA">
+          {(
+            [
+              [false, "Nouvelle source de CA"],
+              [true, "Modifier un CA existant"],
+            ] as const
+          ).map(([modifier, texte]) => (
+            <button
+              key={texte}
+              type="button"
+              role="radio"
+              aria-checked={!!cible === modifier}
+              disabled={modifier && casActivite.length === 0}
+              className={`btn-secondaire${!!cible === modifier ? " btn-module--actif" : ""}`}
+              onClick={() => changerIntention(ligne, modifier)}
+            >
+              {texte}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="strategie-ligne__tete">
         <input
           id={`ligne-${ligne.id}`}
@@ -560,17 +808,19 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           aria-label="Libellé"
           onChange={(e) => majLigne(ligne.id, { libelle: e.target.value })}
         />
-        {ligne.direction === "entree" && (
+        {ligne.direction === "entree" && !cible && (
           <select value={ligne.nature ?? "ca"} aria-label="Nature de l'entrée" onChange={(e) => majLigne(ligne.id, { nature: e.target.value as "ca" | "autre" })}>
             <option value="ca">Chiffre d&apos;affaires</option>
             <option value="autre">Autre entrée (subvention, apport…)</option>
           </select>
         )}
-        <select value={ligne.mode} aria-label="Type de ligne" onChange={(e) => changerMode(ligne, e.target.value as ModeLigne)}>
-          <option value="annuel">Montants annuels</option>
-          <option value="calcule">Calculée (base × %)</option>
-          <option value="ponctuel">Ponctuelle</option>
-        </select>
+        {!cible && (
+          <select value={ligne.mode} aria-label="Type de ligne" onChange={(e) => changerMode(ligne, e.target.value as ModeLigne)}>
+            <option value="annuel">Montants annuels</option>
+            <option value="calcule">Calculée (base × %)</option>
+            <option value="ponctuel">Ponctuelle</option>
+          </select>
+        )}
         {ligne.direction === "sortie" && (
           <select
             value={ligne.etage ?? ""}
@@ -591,7 +841,9 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         </button>
       </div>
 
-      {ligne.mode === "annuel" && (
+      {cible && editeurModification(ligne, cible)}
+
+      {!cible && ligne.mode === "annuel" && (
         <>
           <div className="selecteur" role="radiogroup" aria-label="Saisie des montants">
             {(
@@ -631,9 +883,9 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         </>
       )}
 
-      {ligne.mode === "calcule" && editeurCalcule(ligne)}
+      {!cible && ligne.mode === "calcule" && editeurCalcule(ligne)}
 
-      {ligne.mode === "ponctuel" && (
+      {!cible && ligne.mode === "ponctuel" && (
         <div className="strategie-ligne__options">
           <label className="strategie-champ">
             <span>Date</span>
@@ -646,7 +898,8 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         </div>
       )}
     </div>
-  );
+    );
+  };
 
   const section = (direction: DirectionLigne, titre: string, bouton: string) => (
     <section className="strategie-bloc" aria-label={titre}>
@@ -730,7 +983,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             onChange={(e) =>
               setModele((m) => ({
                 ...m,
-                bfr: e.target.checked ? { sources: { type: "ca_total", ids: [], perimetre: "modele", inclureScenarios: false }, taux: 0, initial: estScenario ? 0 : null } : null,
+                bfr: e.target.checked ? { sources: { type: "ca_total", ids: [], perimetre: "modele", inclureScenarios: !estScenario }, taux: 0, initial: estScenario ? 0 : null } : null,
               }))
             }
           />{" "}
@@ -894,6 +1147,53 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             « Impact sur les charges existantes » et « Variation de BFR » incluent les effets induits automatiquement sur l&apos;Activité actuelle (charges et BFR calculés
             sur le CA) : ne les ressaisissez pas en charges spécifiques. Comme toute la trésorerie Long terme, ils comptent au-delà de 180 jours.
           </p>
+
+          {effets && (effets.lignes.length > 0 || effets.bfr) && (
+            <>
+              <h4>Effets sur l&apos;Activité actuelle</h4>
+              <div className="strategie-impact__defilement">
+                <table className="strategie-impact strategie-effets">
+                  <thead>
+                    <tr>
+                      <th scope="col">Avec − sans</th>
+                      {pnlEcart!.annees.map((a) => (
+                        <th key={a} scope="col">
+                          {a}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {effets.lignes.map((l) => (
+                      <tr key={l.id} className={l.modifiee ? undefined : "strategie-effets__induit"}>
+                        <th scope="row">
+                          {l.libelle}
+                          <span className="strategie-effets__nature">{l.modifiee ? " — modifié" : l.nature === "charge" ? " — charge induite" : " — induit"}</span>
+                        </th>
+                        {pnlEcart!.annees.map((a) => (
+                          <td key={a}>{formatMontant(l.valeurs[a])}</td>
+                        ))}
+                      </tr>
+                    ))}
+                    {effets.bfr && (
+                      <tr className="strategie-effets__induit">
+                        <th scope="row">
+                          BFR cible (fin d&apos;année)<span className="strategie-effets__nature"> — induit</span>
+                        </th>
+                        {pnlEcart!.annees.map((a) => (
+                          <td key={a}>{formatMontant(effets.bfr![a])}</td>
+                        ))}
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <p className="strategie-pnl__note">
+                Calculés automatiquement à partir des CA modifiés (charge négative = économie). La trésorerie ne voit que la variation du BFR.
+                {effets.nonRepercutes.length > 0 && ` Non répercuté (suivi des scénarios décoché dans l'Activité actuelle) : ${effets.nonRepercutes.join(", ")}.`}
+              </p>
+            </>
+          )}
 
           {pnlEcart && (
             <>

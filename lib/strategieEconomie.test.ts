@@ -45,6 +45,7 @@ function ligne(direction: "entree" | "sortie", extra: Partial<LigneStrategique> 
     repartition: null,
     montantInitial: null,
     etage: null,
+    cible: null,
     ...extra,
   };
 }

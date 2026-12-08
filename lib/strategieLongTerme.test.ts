@@ -35,6 +35,7 @@ function ligne(direction: "entree" | "sortie", extra: Partial<LigneStrategique> 
     repartition: null,
     montantInitial: null,
     etage: null,
+    cible: null,
     ...extra,
   };
 }
@@ -300,8 +301,10 @@ describe("H / I. P&L analytique et propagation", () => {
     assert.equal(ligneP(pnl, "marge_contributive").valeurs[2027], 550_000);
     assert.equal(ligneP(pnl, "ebitda_solde").valeurs[2027], 350_000);
     assert.equal(ligneP(pnl, "ebitda_solde").ratios![2027], 0.35);
-    assert.equal(ligneP(pnl, "extra_pnl").valeurs[2027], -5_000);
-    assert.deepEqual(pnl.lignes.map((l) => l.libelle), ["Chiffre d'affaires", "Coûts directs", "Marge brute", "Autres coûts variables", "Marge contributive", "Coûts de structure", "EBITDA", "Extra P&L"]);
+    // Extra P&L : retiré de la vue (sous l'EBITDA, il ne change aucun solde) ; ses flux restent en trésorerie.
+    assert.deepEqual(pnl.lignes.map((l) => l.libelle), ["Chiffre d'affaires", "Coûts directs", "Marge brute", "Autres coûts variables", "Marge contributive", "Coûts de structure", "EBITDA"]);
+    const extra = calculerEntreprise([activite], FIN).activite!.flux.filter((f) => f.date.startsWith("2027") && f.montant < 0);
+    assert.ok(extra.some((f) => f.libelle === "Ligne" && Math.round(extra.filter((x) => x.origineId === f.origineId).reduce((a, x) => a + x.montant, 0)) === -5_000));
   });
 
   test("fiche : écart avec / sans = +100 k€ de CA, −35 k€ de coûts directs, +65 k€ de marge brute", () => {

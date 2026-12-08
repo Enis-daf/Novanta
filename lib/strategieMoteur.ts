@@ -68,6 +68,18 @@ export interface SelectionSources {
   inclureScenarios: boolean;
 }
 
+// Scénario, ligne de CA : CA de l'Activité actuelle que la ligne MODIFIE (« Modifier un CA
+// existant »). La variation est rattachée à ces lignes : leurs dépendances (charges, BFR, CA calculés
+// sur elles) la suivent. « aucune » = nouvelle source de CA (choix explicite) : elle ne compte que
+// dans le CA total. null = choix jamais fait (ligne enregistrée avant) : voir cibleDe.
+export interface CibleCa {
+  type: "lignes" | "ca_total"; // ca_total : CA de référence de l'Activité actuelle (lignes de CA saisies)
+  ids: string[];
+  // Variation en euros : « cible » = répartition mensuelle identique au CA concerné (référence
+  // dynamique) ; « propre » = répartition de la ligne (uniforme ou personnalisée). En % : sans objet.
+  profil: "cible" | "propre";
+}
+
 export interface LigneStrategique {
   id: string;
   direction: DirectionLigne;
@@ -89,6 +101,7 @@ export interface LigneStrategique {
   repartition: Repartition | null; // calcule
   montantInitial: number | null; // calcule récurrent : récurrent déjà existant la première année
   etage: EtageLongTerme | null; // sorties : étage P&L ; null = À classer
+  cible: CibleCa | "aucune" | null; // scénario, ligne de CA : CA modifié (voir CibleCa)
 }
 
 export interface EmpruntStrategique {
@@ -339,6 +352,40 @@ export function aRepartition(ligne: LigneStrategique): boolean {
   return ligne.mode === "annuel" || (ligne.mode === "calcule" && ligne.decalage !== "meme_periode" && ligne.repartition === null);
 }
 
+/**
+ * Ligne de CA de l'Activité actuelle qui suit les modifications d'une autre ligne de CA (calculée sur
+ * elle, option de suivi cochée) : une modification du CA total ne lui est pas appliquée en direct —
+ * elle la reçoit par propagation, avec son décalage — pour ne jamais compter deux fois le delta.
+ */
+export function suitUnAutreCa(ligne: LigneStrategique, lignes: LigneStrategique[]): boolean {
+  if (!estLigneCa(ligne) || ligne.mode !== "calcule" || !ligne.sources || ligne.sources.perimetre !== "modele") return false;
+  if (ligne.sources.type !== "lignes" || !ligne.sources.inclureScenarios) return false;
+  return ligne.sources.ids.some((id) => lignes.some((l) => l.id === id && estLigneCa(l)));
+}
+
+/** Lignes de CA de l'Activité actuelle effectivement modifiées par une cible. */
+export function lignesCiblees(cible: CibleCa, lignesActivite: LigneStrategique[]): string[] {
+  if (cible.type === "lignes") return cible.ids;
+  return lignesActivite.filter((l) => estLigneCa(l) && !suitUnAutreCa(l, lignesActivite)).map((l) => l.id);
+}
+
+/**
+ * CA modifié par une ligne de scénario. Choix explicite (cible ou « aucune »), sinon lecture d'une
+ * ligne enregistrée avant ce choix, sans en changer le calcul : une ligne de CA calculée sur des lignes
+ * de CA (ou le CA total) de l'Activité actuelle, immédiate et variable, était déjà traitée comme une
+ * modification de ces lignes — elle le reste, désormais explicitement.
+ */
+export function cibleDe(ligne: LigneStrategique, lignesActivite: LigneStrategique[]): CibleCa | null {
+  if (ligne.cible === "aucune") return null;
+  if (ligne.cible) return ligne.cible;
+  if (!estLigneCa(ligne) || ligne.mode !== "calcule" || !ligne.sources || ligne.sources.perimetre !== "activite") return null;
+  if (ligne.decalage !== "meme_periode" || ligne.repartition === "lissee") return null;
+  if (ligne.sources.type === "ca_total") return { type: "ca_total", ids: [], profil: "cible" };
+  const ca = new Set(lignesActivite.filter(estLigneCa).map((l) => l.id));
+  if (ligne.sources.ids.length === 0 || !ligne.sources.ids.every((id) => ca.has(id))) return null;
+  return { type: "lignes", ids: [...ligne.sources.ids], profil: "cible" };
+}
+
 /** Somme des points d'une série sur une année civile (montant économique de l'année). */
 export function sommeAnnee(serie: Serie, annee: number): number {
   const prefixe = String(annee);
@@ -399,6 +446,7 @@ export interface ResultatModele {
   consolidees: Map<string, Serie>; // propre + variations de CA attribuées (Activité actuelle)
   caTotal: Serie; // CA total du modèle (consolidé pour l'Activité actuelle en passe consolidée)
   attributions: Map<string, Serie>; // scénario : variations de CA attribuées aux lignes de l'Activité actuelle
+  attribuees: Map<string, Serie>; // scénario : part de chacune de ses lignes rattachée à l'Activité actuelle
   horsLigne: Serie; // scénario : CA non attribuable
   bfr: { depart: number; variations: { date: string; montant: number }[] } | null;
   flux: FluxStrategique[]; // trésorerie, jusqu'au 31/12 de l'année de fin
@@ -518,25 +566,110 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     return { serie: combinerSeries(parts), caActivite: null };
   };
 
-  // Attribution d'une variation de CA de scénario aux lignes de CA de l'Activité actuelle qu'elle
-  // touche, ligne par ligne, au prorata exact de leurs montants (B = x × A est linéaire, mois par
-  // mois). Seulement pour une variation immédiate et variable : sinon, rien n'est attribué.
-  const attribuer = (ligne: LigneStrategique, resultat: Serie, caActivite: string[] | "total" | null): Serie => {
-    if (!(modele.type === "scenario" && estLigneCa(ligne) && caActivite && reference && typeof ligne.taux === "number")) return resultat;
-    const ids = caActivite === "total" ? reference.modele.lignes.filter(estLigneCa).map((l) => l.id) : caActivite;
-    const parts: { serie: Serie; coef: number }[] = [];
-    for (const id of ids) {
-      const s = reference.propres.get(id);
-      if (!s) continue;
-      const part = appliquerTaux(s, ligne.taux);
-      attributions.set(id, [...(attributions.get(id) ?? []), part]);
-      parts.push({ serie: part, coef: 1 });
-    }
-    const attribue = combinerSeries(parts);
+  // Rattachement d'une variation de CA de scénario aux lignes de CA de l'Activité actuelle qu'elle
+  // MODIFIE (cible explicite ou ancienne ligne équivalente, voir cibleDe), ligne par ligne : un
+  // pourcentage s'applique à chaque ligne visée (B = x × A est linéaire, mois par mois). Les
+  // dépendances de ces lignes suivent dans la passe consolidée de l'Activité actuelle.
+  const rattacher = (ligne: LigneStrategique, ids: string[], parts: { id: string; serie: Serie }[]): Serie => {
+    for (const { id, serie: part } of parts) attributions.set(id, [...(attributions.get(id) ?? []), part]);
+    const attribue = combinerSeries(parts.map((p) => ({ serie: p.serie, coef: 1 })));
     attribueParLigne.set(ligne.id, attribue);
-    if (caActivite === "total") return attribue;
-    const reste = combinerSeries([{ serie: resultat, coef: 1 }, { serie: attribue, coef: -1 }]);
-    return combinerSeries([{ serie: attribue, coef: 1 }, { serie: reste, coef: 1 }]);
+    void ids;
+    return attribue;
+  };
+  const ciblesValides = (ligne: LigneStrategique, cible: CibleCa): string[] => {
+    const ids = lignesCiblees(cible, reference!.modele.lignes);
+    const valides = ids.filter((id) => reference!.propres.has(id) && reference!.modele.lignes.some((l) => l.id === id && estLigneCa(l)));
+    if (valides.length !== ids.length || (cible.type === "lignes" && ids.length === 0)) signaler(ligne.id, `${libelleDe(ligne)} : un CA concerné de l'Activité actuelle est introuvable.`);
+    return valides;
+  };
+  const attribuer = (ligne: LigneStrategique, resultat: Serie): Serie => {
+    if (modele.type !== "scenario" || !reference || typeof ligne.taux !== "number") return resultat;
+    const cible = cibleDe(ligne, reference.modele.lignes);
+    if (!cible) return resultat;
+    const ids = ciblesValides(ligne, cible);
+    return rattacher(ligne, ids, ids.map((id) => ({ id, serie: appliquerTaux(reference.propres.get(id)!, ligne.taux as number) })));
+  };
+
+  // « Modifier un CA existant » en euros : montant annuel saisi, rattaché aux CA concernés au prorata
+  // de leurs montants de référence de l'année. Répartition « cible » : chaque part suit le profil
+  // mensuel de son CA (référence dynamique) — la variation agrégée suit donc leur distribution
+  // pondérée ; « propre » : répartition de la ligne (uniforme, personnalisée). Une année dont la base
+  // est nulle n'est jamais attribuée au hasard : elle est signalée et laissée de côté.
+  const modificationEuros = (ligne: LigneStrategique, cible: CibleCa): Serie => {
+    const ids = ciblesValides(ligne, cible);
+    if (ids.length === 0) return serieVide();
+    const debut = estDateValide(ligne.dateDebut) ? parseDateISO(ligne.dateDebut) : null;
+    const finLigne = estDateValide(ligne.dateFin) ? parseDateISO(ligne.dateFin) : null;
+    const debutIso = debut ? toISODate(new Date(debut.getFullYear(), debut.getMonth(), 1)) : "";
+    const finIso = finLigne ? toISODate(finLigne) : "9999";
+    const dansBornes = (date: string) => date >= debutIso && date <= finIso;
+    const premiereAnnee = debut ? debut.getFullYear() : anneeFin + 1;
+    const derniereAnnee = finLigne ? Math.min(anneeFin, finLigne.getFullYear()) : anneeFin;
+    const partsParId = new Map<string, Serie[]>(ids.map((id) => [id, []]));
+    const baseAnnee = (id: string, annee: number, bornee: boolean) =>
+      reference!.propres.get(id)!.points.filter((p) => p.date.startsWith(String(annee)) && (!bornee || dansBornes(p.date)));
+
+    if (cible.profil === "cible") {
+      for (let annee = premiereAnnee; annee <= derniereAnnee; annee++) {
+        const montant = montantAnnuelLigne(ligne, annee);
+        if (montant === 0) continue;
+        const bases = ids.map((id) => ({ id, points: baseAnnee(id, annee, true) }));
+        const total = bases.reduce((a, b) => a + b.points.reduce((x, p) => x + p.montant, 0), 0);
+        if (Math.abs(total) < 0.005) {
+          signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, le CA concerné est nul — la variation ne peut pas suivre sa répartition. Choisissez une répartition uniforme ou personnalisée.`);
+          continue;
+        }
+        const taux = (montant / total) * 100;
+        let reparti = 0;
+        const parts = bases.map((b) => {
+          const partielle = appliquerTaux({ annuel: new Map([[annee, b.points.reduce((x, p) => x + p.montant, 0)]]), points: b.points }, taux);
+          reparti += partielle.points.reduce((x, p) => x + p.montant, 0);
+          return { id: b.id, serie: partielle };
+        });
+        // Arrondis : l'écart de centimes va au dernier mois de la dernière part non vide.
+        const ecart = arrondirCentimes(montant - reparti);
+        const derniere = [...parts].reverse().find((p) => p.serie.points.length > 0);
+        if (ecart !== 0 && derniere) {
+          const pts = derniere.serie.points;
+          pts[pts.length - 1] = { ...pts[pts.length - 1], montant: arrondirCentimes(pts[pts.length - 1].montant + ecart) };
+        }
+        for (const p of parts) {
+          p.serie.annuel.set(annee, arrondirCentimes(p.serie.points.reduce((x, pt) => x + pt.montant, 0)));
+          partsParId.get(p.id)!.push(p.serie);
+        }
+      }
+    } else {
+      const poids = poidsDe(ligne);
+      if (!poids) return serieVide();
+      const propre = serieRepartie(ligne, (annee) => (annee >= premiereAnnee && annee <= derniereAnnee ? montantAnnuelLigne(ligne, annee) : 0), poids, finCalcul);
+      if (!propre) {
+        signaler(ligne.id, `${libelleDe(ligne)} : répartition mensuelle invalide.`);
+        return serieVide();
+      }
+      const annees = [...new Set(propre.points.map((p) => Number(p.date.slice(0, 4))))];
+      for (const annee of annees) {
+        const pointsAnnee = propre.points.filter((p) => p.date.startsWith(String(annee)));
+        const parts = ids.map((id) => ({ id, base: baseAnnee(id, annee, false).reduce((x, p) => x + p.montant, 0) }));
+        const total = parts.reduce((a, p) => a + p.base, 0);
+        if (ids.length > 1 && Math.abs(total) < 0.005) {
+          if (pointsAnnee.some((p) => p.montant !== 0)) signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, les CA concernés sont nuls — impossible de répartir la variation entre eux. Choisissez un seul CA concerné.`);
+          continue;
+        }
+        const series = parts.map((p) => ({ id: p.id, points: [] as PointSerie[], part: ids.length === 1 ? 1 : p.base / total }));
+        for (const pt of pointsAnnee) {
+          let attribue = 0;
+          series.forEach((s, i) => {
+            const montant = i === series.length - 1 ? arrondirCentimes(pt.montant - attribue) : arrondirCentimes(pt.montant * s.part);
+            attribue += montant;
+            s.points.push({ date: pt.date, montant, cumul: pt.cumul });
+          });
+        }
+        for (const s of series) partsParId.get(s.id)!.push({ annuel: new Map([[annee, arrondirCentimes(s.points.reduce((x, p) => x + p.montant, 0))]]), points: s.points });
+      }
+    }
+    const parts = [...partsParId].map(([id, series]) => ({ id, serie: combinerSeries(series.map((x) => ({ serie: x, coef: 1 }))) })).filter((p) => p.serie.points.length > 0);
+    return rattacher(ligne, ids, parts);
   };
 
   // Ligne calculée avec répartition explicite (variable ou lissée) × début (immédiat, année
@@ -559,7 +692,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     const jourAncre = debut ? debut.getDate() : nonNuls.length > 0 ? Math.min(28, Number(nonNuls[0].date.slice(8, 10))) : 1;
 
     if (ligne.decalage === "meme_periode") {
-      if (ligne.repartition === "variable") return borner(attribuer(ligne, appliquerTaux(source, taux), caActivite));
+      if (ligne.repartition === "variable") return borner(attribuer(ligne, appliquerTaux(source, taux)));
       // Lissée : même montant annuel que la variable, à parts égales sur les mois où la base existe
       // (de son premier à son dernier mois non nul) — jamais avant son démarrage.
       if (nonNuls.length === 0) return serieVide();
@@ -617,6 +750,13 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
       return { annuel: new Map([[date.getFullYear(), ligne.montant]]), points: [{ date: ligne.dateDebut, montant: ligne.montant, cumul: 1 }] };
     }
     if (ligne.mode === "annuel") {
+      if (modele.type === "scenario" && ligne.cible && ligne.cible !== "aucune" && estLigneCa(ligne)) {
+        if (!reference) {
+          signaler(ligne.id, `${libelleDe(ligne)} : l'Activité actuelle n'est pas renseignée.`);
+          return serieVide();
+        }
+        return modificationEuros(ligne, ligne.cible);
+      }
       const poids = poidsDe(ligne);
       if (!poids) return serieVide();
       const debut = estDateValide(ligne.dateDebut) ? parseDateISO(ligne.dateDebut).getFullYear() : anneeFin;
@@ -632,7 +772,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     }
     const { serie: source, caActivite } = base(ligne, ligne.sources);
     if (ligne.repartition !== null) return calculeeRepartie(ligne, source, caActivite);
-    if (ligne.decalage === "meme_periode") return attribuer(ligne, appliquerTaux(source, ligne.taux), caActivite);
+    if (ligne.decalage === "meme_periode") return attribuer(ligne, appliquerTaux(source, ligne.taux));
     // Décalage d'une année : montants annuels calculés sur l'année précédente de la base, répartis
     // par mois comme une ligne annuelle.
     const poids = poidsDe(ligne);
@@ -753,6 +893,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     consolidees: consolideesFinales,
     caTotal: caTotalFinal,
     attributions: attributionsCombinees,
+    attribuees: attribueParLigne,
     horsLigne: combinerSeries(
       modele.type !== "scenario"
         ? []

@@ -2,7 +2,8 @@ import { estDateValide, parseDateISO } from "./dates";
 import { NOMBRE_MOIS, totalDansTolerance, totalPonderations } from "./saisonnalite";
 import { estGroupeEtage } from "./futurPnl";
 import { aRepartition, cycleDependances, montantsCroissance } from "./strategieMoteur";
-import type { BfrStrategique, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
+import { estLigneCa } from "./strategieMoteur";
+import type { BfrStrategique, CibleCa, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
 
 // Conversion base <-> moteur et validation des documents envoyés par le navigateur
 // (supabase/migrations/20261124_strategic_scenarios.sql). Une valeur douteuse lue en base est
@@ -63,6 +64,24 @@ export function selectionLigne(id: string): SelectionSources {
   return { type: "lignes", ids: [id], perimetre: "modele", inclureScenarios: false };
 }
 
+// Cible d'une ligne de CA de scénario (colonne target) : {"kind": "lines" | "revenue_total" | "none",
+// "ids": [...], "profile": "target" | "own"}. Absente = choix jamais fait (ligne antérieure).
+function versCible(v: unknown): CibleCa | "aucune" | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Row;
+  if (o.kind === "none") return "aucune";
+  const type = o.kind === "revenue_total" ? "ca_total" : o.kind === "lines" ? "lignes" : null;
+  if (!type) return null;
+  const ids = Array.isArray(o.ids) ? (o.ids as unknown[]).filter((id): id is string => typeof id === "string") : [];
+  return { type, ids: type === "lignes" ? ids : [], profil: o.profile === "own" ? "propre" : "cible" };
+}
+
+function versCibleBase(cible: CibleCa | "aucune" | null): Row | null {
+  if (cible === null) return null;
+  if (cible === "aucune") return { kind: "none" };
+  return { kind: cible.type === "ca_total" ? "revenue_total" : "lines", ids: cible.type === "lignes" ? cible.ids : [], profile: cible.profil === "propre" ? "own" : "target" };
+}
+
 function versCroissance(v: unknown): Croissance | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Row;
@@ -117,6 +136,7 @@ export function versLigne(row: Row): LigneStrategique | null {
     repartition,
     montantInitial: mode === "calcule" && decalage === "recurrent" ? nombre(row.initial_amount) : null,
     etage: direction === "sortie" && estGroupeEtage(row.pnl_stage) ? row.pnl_stage : null,
+    cible: direction === "entree" && row.nature !== "other" && mode !== "ponctuel" ? versCible(row.target) : null,
   };
 }
 
@@ -190,6 +210,7 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
         spread: l.mode === "calcule" && l.repartition ? REPARTITIONS_BASE[l.repartition] : null,
         initial_amount: l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial ?? 0 : null,
         pnl_stage: l.direction === "sortie" ? l.etage : null,
+        target: modele.type === "scenario" && estLigneCa(l) && l.mode !== "ponctuel" ? versCibleBase(l.cible ?? null) : null,
         position,
       };
     }),
@@ -251,6 +272,48 @@ function validerSelection(
   // inclut toujours les scénarios actifs).
   const inclureScenarios = m.type === "activite" && s.type === "lignes" && s.inclureScenarios === true;
   return { ok: true, valeur: { type: s.type, ids: [...ids], perimetre: s.perimetre, inclureScenarios } };
+}
+
+/**
+ * « Modifier un CA existant » : la cible désigne des lignes de CA de l'Activité actuelle. En % (ligne
+ * calculée), la base EST la cible : sources alignées, immédiat, variable. En euros (montants
+ * annuels), profil « cible » = répartition du CA concerné, sans poids propres. Jamais sur une autre
+ * nature de ligne : la cible est alors ignorée.
+ */
+function validerCible(
+  brute: unknown,
+  ligne: LigneStrategique,
+  nom: string,
+  m: ModeleStrategique,
+  activite: ModeleStrategique | null
+): { valeur: CibleCa | "aucune" | null } | string {
+  if (m.type !== "scenario" || !estLigneCa(ligne) || brute === null || brute === undefined) return { valeur: null };
+  if (brute === "aucune") return { valeur: ligne.mode === "ponctuel" ? null : "aucune" };
+  if (typeof brute !== "object") return `${nom} : CA concerné invalide.`;
+  const c = brute as CibleCa;
+  if (c.type !== "lignes" && c.type !== "ca_total") return `${nom} : CA concerné invalide.`;
+  if (c.profil !== "cible" && c.profil !== "propre") return `${nom} : répartition invalide.`;
+  if (ligne.mode === "ponctuel") return `${nom} : une modification de CA se saisit en euros (montants annuels) ou en %.`;
+  if (!activite) return `${nom} : renseignez d'abord l'Activité actuelle.`;
+  const ids = c.type === "lignes" ? (Array.isArray(c.ids) ? c.ids : null) : [];
+  if (!ids || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) return `${nom} : CA concerné invalide.`;
+  if (c.type === "lignes" && ids.length === 0) return `${nom} : choisissez le CA concerné.`;
+  for (const id of ids) {
+    const l = activite.lignes.find((x) => x.id === id);
+    if (!l) return `${nom} : un CA concerné de l'Activité actuelle est introuvable.`;
+    if (!estLigneCa(l)) return `${nom} : seules des lignes de chiffre d'affaires peuvent être modifiées.`;
+  }
+  const valeur: CibleCa = { type: c.type, ids: [...ids], profil: ligne.mode === "calcule" ? "cible" : c.profil };
+  if (ligne.mode === "calcule") {
+    ligne.sources = { type: c.type, ids: [...ids], perimetre: "activite", inclureScenarios: false };
+    ligne.decalage = "meme_periode";
+    ligne.repartition = "variable";
+    ligne.montantInitial = null;
+  } else {
+    ligne.repartitionRef = null;
+    if (valeur.profil === "cible") ligne.ponderations = null;
+  }
+  return { valeur };
 }
 
 function validerRepartition(l: LigneStrategique, nom: string, m: ModeleStrategique): string | null {
@@ -316,7 +379,11 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
       repartitionRef: l.repartitionRef ?? null,
       sources: l.sources ?? null,
       montantInitial: l.montantInitial ?? null,
+      cible: null,
     };
+    const erreurCible = validerCible(l.cible, ligne, nom, m, activiteRef);
+    if (typeof erreurCible === "string") return { ok: false, erreur: erreurCible };
+    ligne.cible = erreurCible.valeur;
 
     if (aRepartition(ligne)) {
       if (!dateAncrageValide(ligne.dateDebut)) return { ok: false, erreur: `${nom} : date de début obligatoire, jour 1 à 28.` };
@@ -409,8 +476,9 @@ export function referencesActiviteRompues(activite: ModeleStrategique, modeles: 
     if (scenario.type !== "scenario") continue;
     for (const l of scenario.lignes) {
       const sel = l.sources;
-      if (!sel || sel.perimetre !== "activite" || sel.type !== "lignes") continue;
-      if (sel.ids.some((id) => !restantes.has(id))) {
+      const cible = l.cible && l.cible !== "aucune" && l.cible.type === "lignes" ? l.cible.ids : [];
+      const ids = [...(sel && sel.perimetre === "activite" && sel.type === "lignes" ? sel.ids : []), ...cible];
+      if (ids.some((id) => !restantes.has(id))) {
         return `Une ligne supprimée sert de base au scénario « ${scenario.nom} » (ligne « ${l.libelle} ») : modifiez d'abord ce scénario.`;
       }
     }

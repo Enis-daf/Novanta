@@ -76,8 +76,8 @@ function scenario(extra: Partial<ModeleStrategique> = {}): ModeleStrategique {
     statut: "planifie",
     position: 0,
     lignes: [
-      { id: ID(2), direction: "entree", libelle: "CA Espagne", mode: "annuel", nature: "ca", dateDebut: "2027-01-10", dateFin: null, modeMontants: "saisie", montantsAnnuels: { "2027": 300000, "2028": 800000 }, croissance: null, ponderations: null, repartitionRef: null, montant: null, sources: null, taux: null, decalage: "meme_periode", repartition: null, montantInitial: null, etage: null },
-      { id: ID(3), direction: "sortie", libelle: "Coûts directs", mode: "calcule", nature: null, dateDebut: null, dateFin: null, modeMontants: "saisie", montantsAnnuels: null, croissance: null, ponderations: null, repartitionRef: null, montant: null, sources: { type: "lignes", ids: [ID(2)], perimetre: "modele", inclureScenarios: false }, taux: 35, decalage: "meme_periode", repartition: null, montantInitial: null, etage: null },
+      { id: ID(2), direction: "entree", libelle: "CA Espagne", mode: "annuel", nature: "ca", dateDebut: "2027-01-10", dateFin: null, modeMontants: "saisie", montantsAnnuels: { "2027": 300000, "2028": 800000 }, croissance: null, ponderations: null, repartitionRef: null, montant: null, sources: null, taux: null, decalage: "meme_periode", repartition: null, montantInitial: null, etage: null, cible: null },
+      { id: ID(3), direction: "sortie", libelle: "Coûts directs", mode: "calcule", nature: null, dateDebut: null, dateFin: null, modeMontants: "saisie", montantsAnnuels: null, croissance: null, ponderations: null, repartitionRef: null, montant: null, sources: { type: "lignes", ids: [ID(2)], perimetre: "modele", inclureScenarios: false }, taux: 35, decalage: "meme_periode", repartition: null, montantInitial: null, etage: null, cible: null },
     ],
     emprunts: [{ id: ID(4), libelle: "Emprunt implantation", montant: 300000, dateVersement: "2027-03-10", tauxAnnuel: 4, dureeMois: 60, differeMois: 6 }],
     bfr: { sources: { type: "lignes", ids: [ID(2)], perimetre: "modele", inclureScenarios: false }, taux: 12, initial: 0 },

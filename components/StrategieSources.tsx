@@ -38,13 +38,15 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
     type: selection?.type ?? "lignes",
     ids,
     perimetre,
-    inclureScenarios: selection?.inclureScenarios ?? false,
+    // Activité actuelle : une nouvelle base suit les modifications de CA des scénarios (règle de
+    // propagation). Une base déjà enregistrée garde son choix, y compris une exclusion explicite.
+    inclureScenarios: selection?.inclureScenarios ?? estActivite,
     ...maj,
   });
 
   const changerForme = (nouvelle: FormeSelection) => {
     onForme(nouvelle);
-    if (nouvelle === "ca_total") onChange(courante({ type: "ca_total", ids: [], inclureScenarios: false }));
+    if (nouvelle === "ca_total") onChange(courante({ type: "ca_total", ids: [], inclureScenarios: estActivite }));
     else onChange(courante({ type: "lignes", ids: nouvelle === "une" ? ids.slice(0, 1) : ids }));
   };
 
@@ -56,8 +58,9 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
           <select
             value={perimetre}
             onChange={(e) => {
-              onForme("une");
-              onChange({ type: "lignes", ids: [], perimetre: e.target.value as SelectionSources["perimetre"], inclureScenarios: false });
+              // La forme choisie (une / plusieurs / CA total) est conservée ; seules les lignes, propres
+              // à chaque périmètre, sont vidées.
+              onChange({ type: forme === "ca_total" ? "ca_total" : "lignes", ids: [], perimetre: e.target.value as SelectionSources["perimetre"], inclureScenarios: false });
             }}
           >
             <option value="modele">Ce scénario</option>
@@ -123,7 +126,8 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
       {estActivite && forme !== "ca_total" && (
         <label className="strategie-sources__case" htmlFor={`${id}-inclure`}>
           <input id={`${id}-inclure`} type="checkbox" checked={selection?.inclureScenarios ?? false} onChange={(e) => onChange(courante({ inclureScenarios: e.target.checked }))} />
-          Inclure les variations de CA issues des scénarios
+          Suivre les modifications de CA des scénarios
+          {!(selection?.inclureScenarios ?? estActivite) && <span className="strategie-sources__avertissement"> — décoché : cette ligne ne bouge pas quand un scénario modifie ce CA</span>}
         </label>
       )}
     </div>
