@@ -950,7 +950,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             {erreurDeplacement && <p className="fiabilite-alerte">{erreurDeplacement}</p>}
           </>
         )}
-        <div className="action-confirmation__boutons">
+        <div className="action-confirmation__boutons strategie-deplacement__boutons">
           <button type="button" className="btn-secondaire" onClick={() => setDeplacement(null)}>
             Annuler
           </button>

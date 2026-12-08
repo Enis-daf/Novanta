@@ -7001,6 +7001,29 @@ button.passe-cible--lien:focus-visible,
   padding: var(--space-2);
   border: 1px solid var(--couleur-bordure);
 }
+/* Annuler / Déplacer : même gabarit. .btn-add porte un margin-top global (10 px) qui, dans cette
+   ligne flex, étirait Annuler et décalait Déplacer ; graisses alignées ; deux colonnes égales
+   (largeur du plus long libellé, « Déplacement… » compris). Couleurs propres à chaque bouton. */
+.strategie-deplacement__boutons {
+  display: grid;
+  width: max-content;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.strategie-deplacement__boutons .btn-add {
+  margin-top: 0;
+}
+
+.strategie-deplacement__boutons .btn-secondaire,
+.strategie-deplacement__boutons .btn-add {
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+}
+
 .strategie-deplacement__lignes {
   display: flex;
   flex-direction: column;
