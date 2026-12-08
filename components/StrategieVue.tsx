@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { formatMontant } from "@/lib/format";
 import { FluxDate, HORIZONS_STRATEGIQUES, HorizonStrategique, projectionStrategique } from "@/lib/strategieConsolidation";
 import type { ModeleStrategique } from "@/lib/strategieMoteur";
@@ -8,8 +8,13 @@ import type { DonneesFutur } from "@/lib/strategieImportFutur";
 import { AVERTISSEMENT_ACTIVITE, LIBELLES_HORIZON, libelleMois, nouveauModele } from "@/lib/strategieEcran";
 import StrategieCourbe from "@/components/StrategieCourbe";
 import StrategieFiche from "@/components/StrategieFiche";
+import StrategieHistogramme from "@/components/StrategieHistogramme";
 import StrategiePnl from "@/components/StrategiePnl";
 import { pnlLongTerme } from "@/lib/strategiePnl";
+import { anneesProjection, CleIndicateur, indicateursAnnuels } from "@/lib/strategieIndicateurs";
+
+const LIBELLES_INDICATEUR: Record<CleIndicateur, string> = { ca: "CA", ebitda: "EBITDA", cash: "Cash en banque" };
+const FORMAT_JOUR_MOIS = new Intl.DateTimeFormat("fr-FR", { day: "numeric", month: "long" });
 
 interface StrategieVueProps {
   accessToken: string | null;
@@ -28,9 +33,17 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
   const [horizon, setHorizon] = useState<HorizonStrategique>(60);
   const [ouvert, setOuvert] = useState<ModeleStrategique | null>(null);
   const [courbeVisible, setCourbeVisible] = useState(false);
-  const [vueEvolution, setVueEvolution] = useState<"pnl" | "tresorerie">("pnl");
+  const [vueEvolution, setVueEvolution] = useState<"pnl" | "graphiques">("pnl");
+  const [indicateur, setIndicateur] = useState<CleIndicateur>("ca");
+  const [courbeMensuelle, setCourbeMensuelle] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState<string | null>(null);
+
+  // Le message d'un déplacement ne vaut que pour le retour qui le suit.
+  useEffect(() => {
+    if (ouvert) setMessage(null);
+  }, [ouvert]);
 
   const activite = modeles.find((m) => m.type === "activite");
   const scenarios = modeles.filter((m) => m.type === "scenario");
@@ -40,10 +53,18 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
     [soldeInitial, dateDepart, horizon, fluxTactiques, modeles]
   );
   // P&L : années de l'horizon, hypothèses économiques (consolidation de l'entreprise, sans frontière).
-  const pnl = useMemo(() => {
-    const annees = [...new Set(projection.mois.map((m) => Number(m.cle.slice(0, 4))))];
-    return pnlLongTerme(projection.entreprise, annees);
-  }, [projection]);
+  const pnl = useMemo(() => pnlLongTerme(projection.entreprise, anneesProjection(projection)), [projection]);
+  // Histogrammes : valeurs LUES sur le P&L (CA, EBITDA) et la projection consolidée (cash).
+  const indicateurs = useMemo(() => indicateursAnnuels(projection, pnl), [projection, pnl]);
+  const barres = indicateurs.map((i) => ({
+    annee: i.annee,
+    valeur: i[indicateur],
+    infobulle:
+      indicateur === "cash"
+        ? `${i.annee}, solde au ${FORMAT_JOUR_MOIS.format(new Date(`${i.dateCash}T00:00:00`))}`
+        : String(i.annee),
+  }));
+  const derniere = indicateurs[indicateurs.length - 1];
 
   const basculer = async (scenario: ModeleStrategique) => {
     if (!accessToken) return;
@@ -100,6 +121,11 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
           onModelesModifies();
           setOuvert(null);
         }}
+        onDeplace={(texte) => {
+          onModelesModifies();
+          setOuvert(null);
+          setMessage(texte);
+        }}
       />
     );
   }
@@ -155,7 +181,7 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
               {(
                 [
                   ["pnl", "P&L annuel"],
-                  ["tresorerie", "Trésorerie"],
+                  ["graphiques", "Graphiques"],
                 ] as const
               ).map(([cle, texte]) => (
                 <button key={cle} type="button" role="radio" aria-checked={vueEvolution === cle} className={`btn-secondaire${vueEvolution === cle ? " btn-module--actif" : ""}`} onClick={() => setVueEvolution(cle)}>
@@ -166,8 +192,30 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
             {vueEvolution === "pnl" ? (
               <StrategiePnl pnl={pnl} />
             ) : (
-              <div className="strategie-courbe">
-                <StrategieCourbe series={[{ cle: "total", libelle: "Trésorerie", couleur: "#f02894", valeurs: projection.mois }]} />
+              <div className="strategie-graphiques">
+                <div className="selecteur" role="radiogroup" aria-label="Indicateur">
+                  {(Object.keys(LIBELLES_INDICATEUR) as CleIndicateur[]).map((cle) => (
+                    <button key={cle} type="button" role="radio" aria-checked={indicateur === cle} className={`btn-secondaire${indicateur === cle ? " btn-module--actif" : ""}`} onClick={() => setIndicateur(cle)}>
+                      {LIBELLES_INDICATEUR[cle]}
+                    </button>
+                  ))}
+                </div>
+                <StrategieHistogramme barres={barres} libelle={LIBELLES_INDICATEUR[indicateur]} />
+                <p className="strategie-pnl__note">
+                  {indicateur === "cash"
+                    ? `Trésorerie projetée en fin d'année (Futur jusqu'à J+180, puis les hypothèses).${derniere && !derniere.anneeComplete ? ` ${derniere.annee} : dernier solde disponible, au ${FORMAT_JOUR_MOIS.format(new Date(`${derniere.dateCash}T00:00:00`))} ${derniere.annee}.` : ""}`
+                    : "Mêmes chiffres que le P&L annuel : Activité actuelle et scénarios actifs."}
+                </p>
+                <div>
+                  <button type="button" className="strategie-lien" aria-expanded={courbeMensuelle} onClick={() => setCourbeMensuelle((v) => !v)}>
+                    {courbeMensuelle ? "Masquer la courbe mensuelle de trésorerie" : "Voir la courbe mensuelle de trésorerie"}
+                  </button>
+                  {courbeMensuelle && (
+                    <div className="strategie-courbe">
+                      <StrategieCourbe series={[{ cle: "total", libelle: "Trésorerie", couleur: "#f02894", valeurs: projection.mois }]} />
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -195,6 +243,11 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
           </button>
         </div>
         {erreur && <p className="fiabilite-alerte">{erreur}</p>}
+        {message && (
+          <p className="fiabilite-note" role="status">
+            {message}
+          </p>
+        )}
         {scenarios.length === 0 ? (
           <p className="fiabilite-note">Aucun scénario. Un scénario représente un projet ou une décision : ouverture d&apos;un pays, nouveau produit, recrutement…</p>
         ) : (

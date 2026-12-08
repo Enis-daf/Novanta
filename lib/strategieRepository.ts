@@ -45,3 +45,12 @@ export async function supprimerScenario(supabase: SupabaseClient, companyId: str
   if (error) throw error;
   return (data ?? []).length > 0;
 }
+
+/**
+ * Déplacement de lignes : source puis destination, en une seule transaction
+ * (fonction strategie_transferer_lignes, 20261219). Soit les deux modèles sont écrits, soit aucun.
+ */
+export async function transfererLignes(supabase: SupabaseClient, companyId: string, source: ModeleStrategique, destination: ModeleStrategique): Promise<void> {
+  const { error } = await supabase.rpc("strategie_transferer_lignes", { p_company_id: companyId, p_source: versDocument(source), p_destination: versDocument(destination) });
+  if (error) throw error;
+}

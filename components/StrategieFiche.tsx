@@ -37,6 +37,7 @@ import {
   type CleOrigine,
   type DonneesFutur,
 } from "@/lib/strategieImportFutur";
+import { analyserTransfert, selectionInitiale } from "@/lib/strategieTransfert";
 import { anneesSaisie, AVERTISSEMENT_ACTIVITE, EXPLICATION_SCENARIO, explicationCalculee, libelleMois, nouvelEmprunt, nouvelleLigne } from "@/lib/strategieEcran";
 
 interface StrategieFicheProps {
@@ -51,6 +52,8 @@ interface StrategieFicheProps {
   selecteurHorizon: ReactNode;
   onRetour: () => void;
   onEnregistre: () => void;
+  // Lignes déplacées vers un autre modèle (déjà enregistré) : message de confirmation.
+  onDeplace: (message: string) => void;
   // Charges fixes et rentrées régulières de Futur : point de départ de l'Activité actuelle.
   futur?: DonneesFutur | null;
 }
@@ -86,7 +89,7 @@ function libelleLigne(l: LigneStrategique): string {
 // financement — puis, pour un scénario seulement, ses résultats propres (avec / sans ce scénario,
 // les autres scénarios actifs restant inclus) et la décomposition de son impact économique.
 export default function StrategieFiche(props: StrategieFicheProps) {
-  const { accessToken, estNouveau, modeles, soldeInitial, dateDepart, fluxTactiques, horizon, selecteurHorizon, onRetour, onEnregistre } = props;
+  const { accessToken, estNouveau, modeles, soldeInitial, dateDepart, fluxTactiques, horizon, selecteurHorizon, onRetour, onEnregistre, onDeplace } = props;
   // Scénario : chaque ligne de CA dit explicitement si elle est une nouvelle source ou modifie un CA
   // existant. Une ligne enregistrée avant ce choix est présentée telle que le moteur la calcule déjà
   // (lib/strategieMoteur.ts::cibleDe) — rien ne change tant qu'on ne la modifie pas.
@@ -119,6 +122,12 @@ export default function StrategieFiche(props: StrategieFicheProps) {
   const [formes, setFormes] = useState<Record<string, FormeSelection>>({});
   const [aFocaliser, setAFocaliser] = useState<string | null>(null);
   const [remplacement, setRemplacement] = useState<{ ligneId: string; message: string; appliquer: () => void } | null>(null);
+  // Rubriques Entrées / Sorties repliées : purement visuel (le contenu reste monté, rien ne change).
+  const [replies, setReplies] = useState<Set<DirectionLigne>>(new Set());
+  // « Déplacer vers… » : ligne d'origine, destination choisie, lignes cochées.
+  const [deplacement, setDeplacement] = useState<{ ligneId: string; destination: string | null; selection: string[] } | null>(null);
+  const [enDeplacement, setEnDeplacement] = useState(false);
+  const [erreurDeplacement, setErreurDeplacement] = useState<string | null>(null);
   const annees = useMemo(() => anneesSaisie(dateDepart), [dateDepart]);
   const estScenario = modele.type === "scenario";
   const activite = useMemo(() => modeles.find((m) => m.type === "activite" && m.id !== modele.id) ?? null, [modeles, modele.id]);
@@ -239,6 +248,11 @@ export default function StrategieFiche(props: StrategieFicheProps) {
   };
 
   const ajouterLigne = (direction: DirectionLigne) => {
+    setReplies((r) => {
+      const n = new Set(r);
+      n.delete(direction);
+      return n;
+    });
     const ligne = { ...nouvelleLigne(direction, dateDepart), ...(estScenario && direction === "entree" ? { cible: "aucune" as const } : {}) };
     setModele((m) => ({ ...m, lignes: [...m.lignes, ligne] }));
     setAFocaliser(ligne.id);
@@ -812,6 +826,125 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     );
   };
 
+  // --- Déplacement d'une ligne vers un autre modèle --------------------------------------------
+  // Porte sur les modèles ENREGISTRÉS (l'API refait l'analyse et écrit les deux modèles ensemble) :
+  // possible pour une ligne déjà enregistrée, quand le modèle n'a pas de modification en cours.
+  const enregistre = useMemo(() => modeles.find((m) => m.id === modele.id) ?? null, [modeles, modele.id]);
+  const destinations = modeles.filter((m) => m.id !== modele.id);
+  const deplacable = (ligne: LigneStrategique) => !estNouveau && destinations.length > 0 && !!enregistre?.lignes.some((l) => l.id === ligne.id);
+  const nomDestination = (m: ModeleStrategique) => (m.type === "activite" ? "Activité actuelle" : `Scénario ${m.nom.trim() || "sans nom"}${m.actif ? "" : " (inactif)"}`);
+  const ouvrirDeplacement = (ligne: LigneStrategique) => {
+    setErreurDeplacement(null);
+    setDeplacement((d) => (d?.ligneId === ligne.id ? null : { ligneId: ligne.id, destination: null, selection: enregistre ? selectionInitiale(enregistre, ligne.id) : [ligne.id] }));
+  };
+  const analyseDeplacement = useMemo(
+    () => (deplacement?.destination && enregistre ? analyserTransfert(modeles, enregistre.id, deplacement.destination, deplacement.selection) : null),
+    [deplacement, enregistre, modeles]
+  );
+  const confirmerDeplacement = async () => {
+    if (!deplacement?.destination || !analyseDeplacement?.resultat || !accessToken) return;
+    setErreurDeplacement(null);
+    setEnDeplacement(true);
+    try {
+      const reponse = await fetch("/api/strategique/transfert", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ source: modele.id, destination: deplacement.destination, lignes: deplacement.selection }),
+      });
+      if (!reponse.ok) throw new Error(((await reponse.json().catch(() => ({}))) as { error?: string }).error ?? "La ligne n'a pas pu être déplacée. Rien n'a été modifié.");
+      const dest = modeles.find((m) => m.id === deplacement.destination)!;
+      const noms = deplacement.selection.map((id) => `« ${libelleLigne(enregistre!.lignes.find((l) => l.id === id)!)} »`);
+      libererHistorique();
+      onDeplace(`${noms.join(", ")} ${noms.length > 1 ? "déplacées" : "déplacée"} vers ${dest.type === "activite" ? "l'Activité actuelle" : `le scénario « ${dest.nom} »`}.`);
+    } catch (e) {
+      setErreurDeplacement((e as Error).message);
+    } finally {
+      setEnDeplacement(false);
+    }
+  };
+  const panneauDeplacement = (ligne: LigneStrategique) => {
+    if (!deplacement || !enregistre) return null;
+    const a = analyseDeplacement;
+    const cochables = [...deplacement.selection, ...(a?.proposees.map((p) => p.id) ?? []).filter((id) => !deplacement.selection.includes(id))];
+    const raison = (id: string) => a?.proposees.find((p) => p.id === id)?.raison;
+    return (
+      <div className="strategie-deplacement" role="group" aria-label={`Déplacer ${libelleLigne(ligne)}`}>
+        {modifie ? (
+          <p className="fiabilite-note">Enregistrez d&apos;abord vos modifications : le déplacement s&apos;applique aux hypothèses enregistrées.</p>
+        ) : (
+          <>
+            <div className="selecteur" role="radiogroup" aria-label="Destination">
+              {destinations.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={deplacement.destination === m.id}
+                  className={`btn-secondaire${deplacement.destination === m.id ? " btn-module--actif" : ""}`}
+                  onClick={() => setDeplacement({ ...deplacement, destination: m.id })}
+                >
+                  {nomDestination(m)}
+                </button>
+              ))}
+            </div>
+            {a && (
+              <>
+                <fieldset className="strategie-deplacement__lignes">
+                  <legend>Lignes déplacées</legend>
+                  {cochables.map((id) => {
+                    const l = enregistre.lignes.find((x) => x.id === id);
+                    if (!l) return null;
+                    const coche = deplacement.selection.includes(id);
+                    return (
+                      <label key={id} className="strategie-scenario__coche">
+                        <input
+                          type="checkbox"
+                          checked={coche}
+                          disabled={id === ligne.id}
+                          onChange={() =>
+                            setDeplacement({
+                              ...deplacement,
+                              selection: coche ? deplacement.selection.filter((x) => x !== id) : enregistre.lignes.filter((x) => x.id === id || deplacement.selection.includes(x.id)).map((x) => x.id),
+                            })
+                          }
+                        />{" "}
+                        {libelleLigne(l)}
+                        {raison(id) && <span className="strategie-deplacement__raison"> — {raison(id)}</span>}
+                      </label>
+                    );
+                  })}
+                </fieldset>
+                {a.blocages.length > 0 && (
+                  <div className="fiabilite-alerte" role="status">
+                    {a.blocages.map((b, i) => (
+                      <p key={i}>{b}</p>
+                    ))}
+                  </div>
+                )}
+                {a.avertissements.map((t, i) => (
+                  <p key={i} className="fiabilite-note">
+                    {t}
+                  </p>
+                ))}
+              </>
+            )}
+            {erreurDeplacement && <p className="fiabilite-alerte">{erreurDeplacement}</p>}
+          </>
+        )}
+        <div className="action-confirmation__boutons">
+          <button type="button" className="btn-secondaire" onClick={() => setDeplacement(null)}>
+            Annuler
+          </button>
+          {!modifie && (
+            <button type="button" className="btn-add" disabled={!a?.resultat || enDeplacement || !accessToken} onClick={confirmerDeplacement}>
+              {enDeplacement ? "Déplacement…" : "Déplacer"}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   const editeurLigne = (ligne: LigneStrategique) => {
     const intentionVisible = estScenario && ligne.direction === "entree" && ligne.nature !== "autre";
     const cible = cibleDeLigne(ligne);
@@ -883,10 +1016,16 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             ))}
           </select>
         )}
+        {deplacable(ligne) && (
+          <button type="button" className="strategie-lien" aria-expanded={deplacement?.ligneId === ligne.id} onClick={() => ouvrirDeplacement(ligne)}>
+            Déplacer vers…
+          </button>
+        )}
         <button type="button" className="btn-remove" onClick={() => supprimerLigne(ligne)} aria-label={`Supprimer ${ligne.libelle || "la ligne"}`}>
           ×
         </button>
       </div>
+      {deplacement?.ligneId === ligne.id && panneauDeplacement(ligne)}
 
       {cible && editeurModification(ligne, cible)}
 
@@ -1043,20 +1182,49 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     );
   };
 
-  const section = (direction: DirectionLigne, titre: string, bouton: string) => (
-    <section className="strategie-bloc" aria-label={titre}>
-      <h4>{titre}</h4>
-      {estScenario && (
-        <p className="fiabilite-note">
-          {direction === "entree" ? "Montant négatif = baisse des encaissements (ex. perte d'un client)." : "Montant négatif = économie de dépense (ex. suppression d'un poste)."}
-        </p>
-      )}
-      {modele.lignes.filter((l) => l.direction === direction).map(editeurLigne)}
-      <button type="button" className="btn-secondaire strategie-ajout" onClick={() => ajouterLigne(direction)}>
-        {bouton}
-      </button>
-    </section>
-  );
+  // Rubrique repliable : titre et nombre de lignes toujours visibles ; contenu masqué, jamais démonté
+  // (aucune saisie perdue, aucun calcul touché).
+  const section = (direction: DirectionLigne, titre: string, bouton: string) => {
+    const lignesRubrique = modele.lignes.filter((l) => l.direction === direction);
+    const replie = replies.has(direction);
+    const idContenu = `rubrique-${direction}`;
+    return (
+      <section className="strategie-bloc" aria-label={titre}>
+        <h4 className="strategie-rubrique__titre">
+          <button
+            type="button"
+            className="strategie-pnl__chevron"
+            aria-expanded={!replie}
+            aria-controls={idContenu}
+            onClick={() =>
+              setReplies((r) => {
+                const n = new Set(r);
+                if (n.has(direction)) n.delete(direction);
+                else n.add(direction);
+                return n;
+              })
+            }
+          >
+            <span aria-hidden="true">{replie ? "▸" : "▾"}</span> {titre}{" "}
+            <span className="strategie-rubrique__compte">
+              ({lignesRubrique.length} ligne{lignesRubrique.length > 1 ? "s" : ""})
+            </span>
+          </button>
+        </h4>
+        <div id={idContenu} className="strategie-rubrique__contenu" hidden={replie}>
+          {estScenario && (
+            <p className="fiabilite-note">
+              {direction === "entree" ? "Montant négatif = baisse des encaissements (ex. perte d'un client)." : "Montant négatif = économie de dépense (ex. suppression d'un poste)."}
+            </p>
+          )}
+          {lignesRubrique.map(editeurLigne)}
+          <button type="button" className="btn-secondaire strategie-ajout" onClick={() => ajouterLigne(direction)}>
+            {bouton}
+          </button>
+        </div>
+      </section>
+    );
+  };
 
   const formeBfr = formes.__bfr ?? formeDe(modele.bfr?.sources ?? null);
   const kpi = (libelle: string, valeur: string, danger = false) => (

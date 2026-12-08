@@ -6852,10 +6852,25 @@ button.passe-cible--lien:focus-visible,
   flex-direction: column;
   gap: 6px;
 }
-/* Niveau 2 : catégories (étages), repliées par défaut. */
+/* Charte « reporting de direction » (itération 5). Fond blanc : CA, coûts, Hors P&L. */
+.strategie-pnl__table {
+  background: var(--couleur-fond);
+}
+/* Niveau 2 : catégories (étages), repliées par défaut. Présentation neutre. */
 .strategie-pnl__categorie th,
 .strategie-pnl__categorie td {
   font-weight: 400;
+  color: var(--couleur-texte);
+}
+/* Chiffre d'affaires : fond blanc, libellé et valeurs bien lisibles. */
+.strategie-pnl__ca th,
+.strategie-pnl__ca td {
+  font-weight: 600;
+}
+/* Hors P&L : même charte que les coûts, séparée du P&L par un filet. */
+.strategie-pnl__hors th,
+.strategie-pnl__hors td {
+  border-top: 1px solid var(--couleur-filet);
 }
 .strategie-pnl__chevron {
   all: unset;
@@ -6876,7 +6891,7 @@ button.passe-cible--lien:focus-visible,
 .strategie-pnl__sans-chevron {
   padding-left: calc(0.9em + 6px);
 }
-/* Niveau 3 : lignes qui composent une catégorie. */
+/* Niveau 3 : lignes qui composent une catégorie — retrait, plus petit, graisse normale, sobre. */
 .strategie-pnl__detail th,
 .strategie-pnl__detail td {
   font-size: 0.82em;
@@ -6886,29 +6901,44 @@ button.passe-cible--lien:focus-visible,
 .strategie-pnl__detail th {
   padding-left: calc(0.9em + 18px);
 }
-/* Niveau 1 : soldes. */
+/* Niveaux de marge : fond gris clair sur toute la ligne, libellé et valeurs en gras ; le % du CA
+   partage le bandeau (rattaché à son agrégat). */
+.strategie-pnl__solde th,
+.strategie-pnl__solde td,
+.strategie-pnl__ratio--marge th,
+.strategie-pnl__ratio--marge td {
+  background: var(--couleur-rail);
+}
 .strategie-pnl__solde th,
 .strategie-pnl__solde td {
-  font-weight: 600;
-  border-top: 1px solid var(--couleur-filet);
-}
-.strategie-pnl__ebitda th,
-.strategie-pnl__ebitda td {
-  font-size: 1.08em;
   font-weight: 700;
-  border-top: 2px solid var(--couleur-texte);
-  padding-top: 10px;
+  color: var(--couleur-texte);
+  border-bottom: none;
 }
 .strategie-pnl__ratio th,
 .strategie-pnl__ratio td {
   font-size: 0.78em;
-  color: var(--couleur-texte-secondaire);
   font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+  padding-top: 0;
 }
+/* EBITDA : aboutissement du tableau — double trait au-dessus et au-dessous (toute la largeur),
+   gras, typographie légèrement renforcée ; taux discret à l'intérieur du cadre. */
+.strategie-pnl__ebitda th,
+.strategie-pnl__ebitda td {
+  font-size: 1.08em;
+  font-weight: 700;
+  color: var(--couleur-texte);
+  border-top: 3px double var(--couleur-texte);
+  border-bottom: none;
+  padding-top: 10px;
+}
+.strategie-pnl__ebitda--seul th,
+.strategie-pnl__ebitda--seul td,
 .strategie-pnl__ratio--ebitda th,
 .strategie-pnl__ratio--ebitda td {
-  font-size: 0.82em;
-  color: var(--couleur-texte);
+  border-bottom: 3px double var(--couleur-texte);
+  padding-bottom: 8px;
 }
 /* Informations secondaires : discrètes, jamais au niveau des soldes. */
 .strategie-pnl__secondaire th,
@@ -6926,6 +6956,72 @@ button.passe-cible--lien:focus-visible,
   margin: 0;
   font-size: 0.78em;
   color: var(--couleur-texte-secondaire);
+}
+.strategie-lien {
+  all: unset;
+  cursor: pointer;
+  font-size: 0.85em;
+  color: var(--couleur-texte-secondaire);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.strategie-lien:hover {
+  color: var(--couleur-texte);
+}
+.strategie-lien:focus-visible {
+  outline: 2px solid var(--couleur-texte);
+  outline-offset: 2px;
+}
+/* Rubriques Entrées / Sorties repliables (fiche) */
+.strategie-rubrique__titre {
+  margin: 0;
+}
+.strategie-rubrique__titre .strategie-pnl__chevron {
+  white-space: nowrap;
+}
+.strategie-rubrique__compte {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-rubrique__contenu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.strategie-rubrique__contenu[hidden] {
+  display: none;
+}
+/* « Déplacer vers… » */
+.strategie-deplacement {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--couleur-bordure);
+}
+.strategie-deplacement__lignes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.strategie-deplacement__lignes legend {
+  margin-bottom: 4px;
+  font-size: 0.85em;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-deplacement__raison {
+  color: var(--couleur-texte-secondaire);
+  font-size: 0.9em;
+}
+.strategie-graphiques {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .strategie-etage--a-classer {
   color: var(--couleur-texte-secondaire);

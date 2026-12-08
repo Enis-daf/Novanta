@@ -39,7 +39,7 @@ describe("gating Pilotage des scénarios stratégiques", () => {
   });
 
   test("chaque méthode de chaque route passe par le contrôle avant toute lecture ou écriture", () => {
-    for (const route of ["app/api/strategique/route.ts", "app/api/strategique/[id]/route.ts"]) {
+    for (const route of ["app/api/strategique/route.ts", "app/api/strategique/[id]/route.ts", "app/api/strategique/transfert/route.ts"]) {
       const contenu = source(route);
       const methodes = [...contenu.matchAll(/export async function (GET|PUT|PATCH|DELETE|POST)\(/g)];
       assert.ok(methodes.length > 0, route);

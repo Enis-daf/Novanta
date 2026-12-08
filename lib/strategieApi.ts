@@ -233,7 +233,7 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
         initial_amount: l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial ?? 0 : null,
         pnl_stage: l.direction === "sortie" ? l.etage : null,
         target: modele.type === "scenario" && estLigneCa(l) && l.mode !== "ponctuel" ? versCibleBase(l.cible ?? null) : null,
-        origin: modele.type === "activite" && l.origine ? { kind: TYPES_ORIGINE_BASE[l.origine.type], id: l.origine.id, fingerprint: l.origine.empreinte } : null,
+        origin: l.origine ? { kind: TYPES_ORIGINE_BASE[l.origine.type], id: l.origine.id, fingerprint: l.origine.empreinte } : null,
         position,
       };
     }),
@@ -297,9 +297,12 @@ function validerSelection(
   return { ok: true, valeur: { type: s.type, ids: [...ids], perimetre: s.perimetre, inclureScenarios } };
 }
 
-/** Source Futur : Activité actuelle seulement, type connu, identifiant réel (uuid), empreinte. */
-function validerOrigine(brute: unknown, m: ModeleStrategique): { valeur: OrigineFutur | null } | string {
-  if (brute === null || brute === undefined || m.type !== "activite") return { valeur: null };
+/**
+ * Source Futur : type connu, identifiant réel (uuid), empreinte. Reprise dans l'Activité actuelle ;
+ * une ligne reprise puis déplacée dans un scénario la garde (lib/strategieTransfert.ts).
+ */
+function validerOrigine(brute: unknown): { valeur: OrigineFutur | null } | string {
+  if (brute === null || brute === undefined) return { valeur: null };
   const o = brute as OrigineFutur;
   if (typeof o !== "object" || (o.type !== "charge_fixe" && o.type !== "rentree_reguliere") || typeof o.id !== "string" || !UUID.test(o.id)) return "source Futur invalide.";
   if (typeof o.empreinte !== "string" || o.empreinte.length === 0 || o.empreinte.length > 4000) return "source Futur invalide.";
@@ -414,7 +417,7 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
       cible: null,
       origine: null,
     };
-    const erreurOrigine = validerOrigine(l.origine, m);
+    const erreurOrigine = validerOrigine(l.origine);
     if (typeof erreurOrigine === "string") return { ok: false, erreur: `${nom} : ${erreurOrigine}` };
     ligne.origine = erreurOrigine.valeur;
     const erreurCible = validerCible(l.cible, ligne, nom, m, activiteRef);

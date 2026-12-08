@@ -4,9 +4,11 @@ import { Fragment, useState } from "react";
 import { formatMontantComptable, formatPourcentage } from "@/lib/format";
 import type { LignePnl, PnlLongTerme } from "@/lib/strategiePnl";
 
-// P&L annuel du Long terme, lecture de dirigeant : soldes toujours visibles (marge brute, marge
-// contributive, EBITDA mis en avant), catégories repliées par défaut et dépliables une à une, détail
-// des lignes au troisième niveau. Années en colonnes. `ecart` : écart avec − sans (fiche scénario).
+// P&L annuel du Long terme, présenté comme un reporting financier de direction : chiffre d'affaires et
+// coûts sur fond blanc ; niveaux de marge sur fond gris clair, en gras, avec leur % du CA dans le
+// même bandeau ; EBITDA, point d'aboutissement, entre deux doubles traits ; Hors P&L neutre, comme
+// les coûts. Catégories repliées par défaut, détail des lignes au troisième niveau. Années en
+// colonnes. `ecart` : écart avec − sans (fiche scénario). Présentation seulement : aucun calcul ici.
 
 interface Props {
   pnl: PnlLongTerme;
@@ -42,7 +44,7 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
     // Une seule ligne : le détail répéterait la catégorie.
     const depliable = details.length > 1;
     const ouverte = depliable && ouvertes.has(l.cle);
-    const classe = l.niveau === "secondaire" ? "strategie-pnl__secondaire" : "strategie-pnl__categorie";
+    const classe = l.niveau === "secondaire" ? "strategie-pnl__secondaire" : `strategie-pnl__categorie${l.cle === "ca" ? " strategie-pnl__ca" : ""}`;
     return (
       <Fragment key={l.cle}>
         <tr className={classe}>
@@ -68,15 +70,18 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
     );
   };
 
-  const ligneSolde = (l: LignePnl) => (
+  // Marges : bandeau gris (agrégat + %). EBITDA : entre deux doubles traits, % discret dans le cadre.
+  const ligneSolde = (l: LignePnl) => {
+    const ebitda = l.cle === "ebitda_solde";
+    return (
     <Fragment key={l.cle}>
-      <tr className={`strategie-pnl__solde${l.cle === "ebitda_solde" ? " strategie-pnl__ebitda" : ""}`}>
+      <tr className={ebitda ? `strategie-pnl__ebitda${l.ratios ? "" : " strategie-pnl__ebitda--seul"}` : "strategie-pnl__solde"}>
         <th scope="row">{l.libelle}</th>
         {cellules(l.valeurs, l.incomplet)}
       </tr>
       {l.ratios && (
-        <tr className={`strategie-pnl__ratio${l.cle === "ebitda_solde" ? " strategie-pnl__ratio--ebitda" : ""}`}>
-          <th scope="row">% du CA</th>
+        <tr className={ebitda ? "strategie-pnl__ratio strategie-pnl__ratio--ebitda" : "strategie-pnl__ratio strategie-pnl__ratio--marge"}>
+          <th scope="row">{ebitda ? "Taux d'EBITDA" : "% du CA"}</th>
           {annees.map((a) => {
             const r = l.ratios![a];
             return <td key={a}>{r === null ? "—" : ecart ? formatPoints(r) : formatPourcentage(r)}</td>;
@@ -84,7 +89,8 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
         </tr>
       )}
     </Fragment>
-  );
+    );
+  };
 
   const horsOuvert = ouvertes.has("__hors");
   return (
@@ -104,7 +110,7 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
           <tbody>{pnl.lignes.map((l) => (l.niveau === "solde" ? ligneSolde(l) : ligneCategorie(l)))}</tbody>
           {pnl.horsPnl.length > 0 && (
             <tbody>
-              <tr className="strategie-pnl__secondaire">
+              <tr className="strategie-pnl__categorie strategie-pnl__hors">
                 <th scope="row">
                   <button type="button" className="strategie-pnl__chevron" aria-expanded={horsOuvert} onClick={() => basculer("__hors")}>
                     <span aria-hidden="true">{horsOuvert ? "▾" : "▸"}</span> Hors P&amp;L (trésorerie)
@@ -116,7 +122,7 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
               </tr>
               {horsOuvert &&
                 pnl.horsPnl.map((l) => (
-                  <tr key={l.cle} className="strategie-pnl__detail strategie-pnl__secondaire">
+                  <tr key={l.cle} className="strategie-pnl__detail">
                     <th scope="row">{l.libelle}</th>
                     {cellules(l.valeurs)}
                   </tr>
