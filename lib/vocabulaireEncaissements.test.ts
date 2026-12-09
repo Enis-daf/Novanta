@@ -20,12 +20,17 @@ const sansCommentaires = (source: string) => source.replace(/\/\*[\s\S]*?\*\/|\{
 const texteVisible = (html: string) =>
   html.replace(/<[^>]+>/g, "\n").replace(/&#x27;/g, "'").replace(/&amp;/g, "&").replace(/[  ]/g, " ").split("\n").map((t) => t.trim()).filter(Boolean);
 
+// Chiffre d'affaires FACTURÉ (Passé → Général, lib/pastChiffreAffaires.ts) : lecture des factures,
+// distincte des Encaissements bancaires. Seuls fichiers où « Chiffre d'affaires » et « CA » sont
+// permis ; ils ne nomment jamais les encaissements ainsi (voir le test dédié ci-dessous).
+const FICHIERS_CA_FACTURE = ["components/PasseChiffreAffaires.tsx", "lib/pastChiffreAffaires.ts"];
+
 // Tous les fichiers source du module Passé (écrans, calculs, PDF), hors tests.
 const FICHIERS_PASSE = [
   ...readdirSync(path.join(racine, "components")).filter((n) => /^(Passe|PastDetail).*\.tsx$/.test(n)).map((n) => `components/${n}`),
   ...readdirSync(path.join(racine, "lib")).filter((n) => /^past.*\.tsx?$/.test(n) && !n.includes(".test.")).map((n) => `lib/${n}`),
   "app/passe/page.tsx",
-];
+].filter((fichier) => !FICHIERS_CA_FACTURE.includes(fichier));
 
 describe("vocabulaire du module Passé : Encaissements", () => {
   test("plus aucune mention de « Chiffre d'affaires » (apostrophe droite ou typographique)", () => {
@@ -40,6 +45,15 @@ describe("vocabulaire du module Passé : Encaissements", () => {
     // Clés internes inchangées : l'étage reste "revenue", l'écran reste "ca".
     assert.equal(libelleEtagePnl("revenue"), LIBELLE_ENCAISSEMENTS);
     assert.ok("ca" in METRIQUES_DETAIL);
+  });
+
+  test("CA facturé : un bloc à part, qui ne renomme ni ne lit les encaissements", () => {
+    for (const fichier of FICHIERS_CA_FACTURE) {
+      const source = lire(fichier);
+      assert.equal(/LIBELLE_ENCAISSEMENTS|calculerPnl|chargerPastTransactions|past_transactions/.test(source), false, fichier);
+    }
+    // Le P&L de Général ne mentionne toujours pas de CA.
+    assert.equal(/[Cc]hiffre d['’]affaires|\bCA\b/.test(sansCommentaires(lire("components/PasseGeneral.tsx"))), false);
   });
 
   test("écran de détail : titre, répartition et transactions parlent d'Encaissements", () => {
