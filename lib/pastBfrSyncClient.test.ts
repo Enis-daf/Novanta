@@ -47,6 +47,13 @@ describe("Synchro unique — étape factures et règlements", () => {
     assert.equal(etapes.length, MAX_APPELS_SYNCHRO + 1);
   });
 
+  test("sans le BFR : la liste des factures seulement, aucune datation des règlements", async () => {
+    const { envoyer, etapes } = serveur([{ corps: { factures: 10, aDater: 4 } }]);
+    const r = await synchroniserFacturesBfr("jeton", () => {}, envoyer, "s1", false);
+    assert.deepEqual(r, { statut: "termine", factures: 10, listeComplete: true, restantes: 0 });
+    assert.deepEqual(etapes, ["factures"]);
+  });
+
   test("offre sans BFR : pas une erreur, rien à synchroniser", async () => {
     const { envoyer } = serveur([{ status: 403, corps: { code: "offre_requise", error: "Disponible avec l'offre Pilotage." } }]);
     assert.deepEqual(await synchroniserFacturesBfr("jeton", () => {}, envoyer, "s1"), { statut: "hors_offre" });

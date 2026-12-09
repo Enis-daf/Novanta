@@ -1,7 +1,7 @@
 "use client";
 
 import MentionTTC from "./MentionTTC";
-import { Fragment } from "react";
+import { Fragment, ReactNode } from "react";
 import PasseEcartCible from "./PasseEcartCible";
 import PasseNotesAjustement from "./PasseNotesAjustement";
 import PasseStructureChart from "./PasseStructureChart";
@@ -34,6 +34,9 @@ interface PasseGeneralProps {
   onConfigurerTva: () => void;
   // Teinte attitrée de chaque catégorie, commune à tous les écrans du module (lib/dataviz.ts).
   teintes: ReadonlyMap<string, string>;
+  // Bloc posé en tête de la colonne du P&L (CA facturé de l'exercice), jamais
+  // au-dessus des structures.
+  entete?: ReactNode;
 }
 
 function Ligne({
@@ -97,7 +100,7 @@ function LignesAjustements({ lignes }: { lignes: LigneAjustement[] }) {
 
 // Onglet "Général" : P&L synthétique, Cash flow et structure des revenus / des coûts, sur la
 // période du module. Tout est dérivé à la lecture ; rien n'est interrogé chez Pennylane ici.
-export default function PasseGeneral({ pnl, teintes, cibles, onOuvrir, onDefinirCible, onConfigurerTva }: PasseGeneralProps) {
+export default function PasseGeneral({ pnl, teintes, cibles, onOuvrir, onDefinirCible, onConfigurerTva, entete }: PasseGeneralProps) {
   const ht = pnl.base === "ht";
   const mention = ht ? MENTION_HT_ESTIME : MENTION_TTC;
   const incomplet = (indicateur: IndicateurEconomique) => Boolean(ht && pnl.couvertures && !pnl.couvertures[indicateur].complete);
@@ -106,6 +109,8 @@ export default function PasseGeneral({ pnl, teintes, cibles, onOuvrir, onDefinir
   return (
     <div className="passe-general">
       {/* Colonne gauche : la performance. Un bloc par étage, répartis sur toute la hauteur. */}
+      <div className="passe-general__gauche">
+      {entete}
       <section className="passe-pnl" aria-label="P&L synthétique">
         <div className="passe-pnl__bloc">
           <Ligne libelle={LIBELLE_ENCAISSEMENTS} montant={pnl.ca} niveau="titre" mention={mention} incomplet={incomplet("ca")} />
@@ -195,6 +200,7 @@ export default function PasseGeneral({ pnl, teintes, cibles, onOuvrir, onDefinir
           <Ligne libelle={LIBELLE_VARIATION_TRESORERIE} montant={pnl.variationTresorerie} niveau="total" texte={ht ? LIBELLE_VOIR_TTC : undefined} />
         </div>
       </section>
+      </div>
 
       {/* Colonne droite : la composition de cette performance, revenus puis coûts. */}
       <div className="passe-general__structures">
