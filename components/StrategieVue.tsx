@@ -174,8 +174,15 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
             Futur jusqu&apos;au {libelleJour(projection.frontiere)}, puis l&apos;Activité actuelle — plus les scénarios cochés.
           </p>
         </div>
-        {selecteurHorizon}
+        {/* Export d'audit dans l'en-tête : visible même quand l'évolution est repliée (un seul bouton). */}
+        <div className="strategie-entete__actions">
+          {selecteurHorizon}
+          <button type="button" className="btn-secondaire btn-export" onClick={exporterExcel} disabled={exportEnCours}>
+            {exportEnCours ? "Export…" : "Exporter Excel"} <IconTelechargement />
+          </button>
+        </div>
       </div>
+      {erreurExport && <p className="fiabilite-alerte">{erreurExport}</p>}
 
       {!projection.activiteRenseignee && <p className="fiabilite-alerte strategie-alerte">{AVERTISSEMENT_ACTIVITE}</p>}
       {projection.anomalies.length > 0 && (
@@ -203,8 +210,7 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
         </button>
         {courbeVisible && (
           <div className="strategie-evolution">
-            <div className="strategie-evolution__barre">
-              <div className="selecteur" role="radiogroup" aria-label="Vue de l'évolution">
+            <div className="selecteur" role="radiogroup" aria-label="Vue de l'évolution">
                 {(
                   [
                     ["pnl", "P&L annuel"],
@@ -215,12 +221,7 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
                     {texte}
                   </button>
                 ))}
-              </div>
-              <button type="button" className="btn-secondaire btn-export" onClick={exporterExcel} disabled={exportEnCours}>
-                {exportEnCours ? "Export…" : "Exporter Excel"} <IconTelechargement />
-              </button>
             </div>
-            {erreurExport && <p className="fiabilite-alerte">{erreurExport}</p>}
             {vueEvolution === "pnl" ? (
               <StrategiePnl pnl={pnl} />
             ) : (

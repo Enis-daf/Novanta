@@ -280,7 +280,10 @@ describe("Export Excel d'audit du Long terme", () => {
     assert.match(page, /droitsStrategie\?\.autorise \? \(\s*<StrategieVue/);
     const vue = readFileSync(join(process.cwd(), "components/StrategieVue.tsx"), "utf8");
     assert.ok(vue.includes('await import("@/lib/strategieExport")'));
-    assert.ok(vue.includes("Exporter Excel"));
+    assert.equal(vue.split("Exporter Excel").length - 1, 1, "un seul bouton d'export");
+    // Dans l'en-tête du module, hors du bloc Évolution : visible même quand l'évolution est repliée.
+    const entete = vue.slice(vue.indexOf('<div className="strategie-entete">'), vue.indexOf('<div className="strategie-kpis">'));
+    assert.ok(entete.includes("Exporter Excel"));
   });
 
   test("P. ordre identique des sélecteurs : libellé, étage P&L, type de calcul, déplacer, supprimer", () => {
