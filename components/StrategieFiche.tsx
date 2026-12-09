@@ -1007,24 +1007,19 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             Futur
           </span>
         )}
+        {/* Ordre identique pour les entrées et les sorties : libellé, étage P&L (nature pour une entrée),
+            type de calcul, déplacer, supprimer. Même gabarit pour les deux sélecteurs. */}
         {ligne.direction === "entree" && !cible && (
-          <select value={ligne.nature ?? "ca"} aria-label="Nature de l'entrée" onChange={(e) => majLigne(ligne.id, { nature: e.target.value as "ca" | "autre" })}>
+          <select className="strategie-ligne__choix" value={ligne.nature ?? "ca"} aria-label="Nature de l'entrée" onChange={(e) => majLigne(ligne.id, { nature: e.target.value as "ca" | "autre" })}>
             <option value="ca">Chiffre d&apos;affaires</option>
             <option value="autre">Autre entrée (subvention, apport…)</option>
-          </select>
-        )}
-        {!cible && (
-          <select value={ligne.mode} aria-label="Type de ligne" onChange={(e) => changerMode(ligne, e.target.value as ModeLigne)}>
-            <option value="annuel">Montants annuels</option>
-            <option value="calcule">Calculée (base × %)</option>
-            <option value="ponctuel">Ponctuelle</option>
           </select>
         )}
         {ligne.direction === "sortie" && (
           <select
             value={ligne.etage ?? ""}
             aria-label="Étage P&L"
-            className={ligne.etage ? undefined : "strategie-etage--a-classer"}
+            className={`strategie-ligne__choix${ligne.etage ? "" : " strategie-etage--a-classer"}`}
             onChange={(e) => majLigne(ligne.id, { etage: (e.target.value || null) as EtageLongTerme | null })}
           >
             <option value="">{LIBELLE_A_CLASSER}</option>
@@ -1033,6 +1028,13 @@ export default function StrategieFiche(props: StrategieFicheProps) {
                 {g.libelle}
               </option>
             ))}
+          </select>
+        )}
+        {!cible && (
+          <select className="strategie-ligne__choix" value={ligne.mode} aria-label="Type de ligne" onChange={(e) => changerMode(ligne, e.target.value as ModeLigne)}>
+            <option value="annuel">Montants annuels</option>
+            <option value="calcule">Calculée (base × %)</option>
+            <option value="ponctuel">Ponctuelle</option>
           </select>
         )}
         {deplacable(ligne) && (

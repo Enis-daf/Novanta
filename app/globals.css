@@ -6661,6 +6661,14 @@ button.passe-cible--lien:focus-visible,
   font-weight: 600;
 }
 
+/* Sélecteurs d'une ligne (étage / nature, type de calcul) : même largeur, même hauteur que le libellé,
+   pour les entrées comme pour les sorties. */
+.strategie-ligne__tete .strategie-ligne__choix {
+  flex: 0 0 13.5rem;
+  width: 13.5rem;
+  min-width: 0;
+}
+
 .strategie-ligne__options,
 .strategie-annees,
 .strategie-saison {
@@ -7004,6 +7012,15 @@ button.passe-cible--lien:focus-visible,
 /* Annuler / Déplacer : même gabarit. .btn-add porte un margin-top global (10 px) qui, dans cette
    ligne flex, étirait Annuler et décalait Déplacer ; graisses alignées ; deux colonnes égales
    (largeur du plus long libellé, « Déplacement… » compris). Couleurs propres à chaque bouton. */
+/* Vue Évolution : sélecteur P&L / Graphiques à gauche, export Excel discret à droite. */
+.strategie-evolution__barre {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 .strategie-deplacement__boutons {
   display: grid;
   width: max-content;

@@ -468,7 +468,8 @@ export interface ResultatModele {
   attributions: Map<string, Serie>; // scénario : variations de CA attribuées aux lignes de l'Activité actuelle
   attribuees: Map<string, Serie>; // scénario : part de chacune de ses lignes rattachée à l'Activité actuelle
   horsLigne: Serie; // scénario : CA non attribuable
-  bfr: { depart: number; variations: { date: string; montant: number }[] } | null;
+  // base / taux : exposés pour l'export d'audit (lecture seule, aucun effet sur le calcul).
+  bfr: { depart: number; variations: { date: string; montant: number }[]; base: Serie; taux: number } | null;
   flux: FluxStrategique[]; // trésorerie, jusqu'au 31/12 de l'année de fin
   anomalies: Anomalie[];
 }
@@ -894,7 +895,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     // BFR initial « constaté » : toujours celui de l'entreprise telle qu'elle est (référence), jamais
     // recalculé sur un CA qui contient déjà les scénarios — sinon leur consommation de BFR disparaîtrait.
     const departReference = consolide && modele.bfr.initial === null ? reference?.bfr?.depart : undefined;
-    bfr = variationsBfr(baseBfr, modele.bfr, departReference);
+    bfr = { ...variationsBfr(baseBfr, modele.bfr, departReference), base: baseBfr, taux: modele.bfr.taux };
   }
 
   const flux: FluxStrategique[] = [];

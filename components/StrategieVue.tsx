@@ -6,6 +6,7 @@ import { FluxDate, HORIZONS_STRATEGIQUES, HorizonStrategique, projectionStrategi
 import type { ModeleStrategique } from "@/lib/strategieMoteur";
 import type { DonneesFutur } from "@/lib/strategieImportFutur";
 import { AVERTISSEMENT_ACTIVITE, LIBELLES_HORIZON, libelleMois, nouveauModele } from "@/lib/strategieEcran";
+import IconTelechargement from "@/components/IconTelechargement";
 import StrategieCourbe from "@/components/StrategieCourbe";
 import StrategieFiche from "@/components/StrategieFiche";
 import StrategieHistogramme from "@/components/StrategieHistogramme";
@@ -39,6 +40,8 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState<string | null>(null);
+  const [exportEnCours, setExportEnCours] = useState(false);
+  const [erreurExport, setErreurExport] = useState<string | null>(null);
 
   // Le message d'un déplacement ne vaut que pour le retour qui le suit.
   useEffect(() => {
@@ -65,6 +68,29 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
         : String(i.annee),
   }));
   const derniere = indicateurs[indicateurs.length - 1];
+
+  // Export Excel d'audit : état AFFICHÉ (modèles enregistrés, scénarios actifs, horizon choisi), calculé
+  // par le même moteur (lib/strategieExport.ts). Rien n'est enregistré ni modifié. Librairie Excel
+  // chargée au clic seulement, comme l'export de Futur.
+  const exporterExcel = async () => {
+    setExportEnCours(true);
+    setErreurExport(null);
+    try {
+      const { genererExportLongTerme, nomFichierExportLongTerme } = await import("@/lib/strategieExport");
+      const blob = await genererExportLongTerme({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles });
+      const url = URL.createObjectURL(blob);
+      const lien = document.createElement("a");
+      lien.href = url;
+      lien.download = nomFichierExportLongTerme();
+      lien.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      console.error("[strategique] export Excel échoué", e);
+      setErreurExport("L'export Excel n'a pas pu être généré.");
+    } finally {
+      setExportEnCours(false);
+    }
+  };
 
   const basculer = async (scenario: ModeleStrategique) => {
     if (!accessToken) return;
@@ -177,18 +203,24 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
         </button>
         {courbeVisible && (
           <div className="strategie-evolution">
-            <div className="selecteur" role="radiogroup" aria-label="Vue de l'évolution">
-              {(
-                [
-                  ["pnl", "P&L annuel"],
-                  ["graphiques", "Graphiques"],
-                ] as const
-              ).map(([cle, texte]) => (
-                <button key={cle} type="button" role="radio" aria-checked={vueEvolution === cle} className={`btn-secondaire${vueEvolution === cle ? " btn-module--actif" : ""}`} onClick={() => setVueEvolution(cle)}>
-                  {texte}
-                </button>
-              ))}
+            <div className="strategie-evolution__barre">
+              <div className="selecteur" role="radiogroup" aria-label="Vue de l'évolution">
+                {(
+                  [
+                    ["pnl", "P&L annuel"],
+                    ["graphiques", "Graphiques"],
+                  ] as const
+                ).map(([cle, texte]) => (
+                  <button key={cle} type="button" role="radio" aria-checked={vueEvolution === cle} className={`btn-secondaire${vueEvolution === cle ? " btn-module--actif" : ""}`} onClick={() => setVueEvolution(cle)}>
+                    {texte}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="btn-secondaire btn-export" onClick={exporterExcel} disabled={exportEnCours}>
+                {exportEnCours ? "Export…" : "Exporter Excel"} <IconTelechargement />
+              </button>
             </div>
+            {erreurExport && <p className="fiabilite-alerte">{erreurExport}</p>}
             {vueEvolution === "pnl" ? (
               <StrategiePnl pnl={pnl} />
             ) : (

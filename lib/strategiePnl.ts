@@ -3,6 +3,17 @@ import { LIBELLE_A_CLASSER } from "./futurPnl";
 import type { ResultatEntreprise } from "./strategieConsolidation";
 import { cibleDe, estLigneCa, lignesCiblees, niveauBfrResultat, ResultatModele, Serie, sommeAnnee } from "./strategieMoteur";
 
+// Périodes : une année (2027) ou un mois au format AAAAMM (202703, export d'audit). Une date entre
+// dans une période quand sa forme compacte (AAAAMMJJ) commence par elle : même règle que
+// sommeAnnee pour une année, étendue au mois. UN SEUL calcul pour le P&L annuel et mensuel.
+const compacte = (date: string) => date.replace(/-/g, "");
+
+function sommePeriode(serie: Serie, periode: number): number {
+  const prefixe = String(periode);
+  if (prefixe.length === 4) return sommeAnnee(serie, periode);
+  return arrondir(serie.points.reduce((a, p) => (compacte(p.date).startsWith(prefixe) ? a + p.montant : a), 0));
+}
+
 // P&L analytique annuel du Long terme. Fonctions pures.
 //
 // Même lecture économique que Passé : mêmes étages (lib/pastCategoryMapping.ts::ETAGES_PNL, mêmes
@@ -59,6 +70,8 @@ export interface PnlLongTerme {
   lignes: LignePnl[];
   horsPnl: LigneHorsPnl[]; // lignes non nulles seulement
   aClasser: boolean; // au moins une dépense sans étage, une année affichée
+  // Extra P&L (sous l'EBITDA, non affiché dans la vue de dirigeant) : exposé pour l'export d'audit.
+  extraPnl: { valeurs: Record<number, number>; details: DetailPnl[] };
 }
 
 const arrondir = (n: number) => Math.round(n * 100) / 100;
@@ -81,6 +94,18 @@ function seriePnl(resultat: ResultatModele, ligneId: string, ca: boolean): Serie
 }
 
 export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): PnlLongTerme {
+  return pnlParPeriodes(entreprise, annees);
+}
+
+/**
+ * P&L mensuel (export d'audit) : MÊME calcul que pnlLongTerme, par mois. Clés AAAAMM ; `annees` du
+ * résultat contient ces clés. Ratios rapportés au CA du mois.
+ */
+export function pnlLongTermeMensuel(entreprise: ResultatEntreprise, mois: string[]): PnlLongTerme {
+  return pnlParPeriodes(entreprise, mois.map((m) => Number(compacte(m))));
+}
+
+function pnlParPeriodes(entreprise: ResultatEntreprise, annees: number[]): PnlLongTerme {
   const totaux: Record<Categorie, Record<number, number>> = {
     ca: zeros(annees),
     gross_margin: zeros(annees),
@@ -112,11 +137,11 @@ export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): 
         ligne.direction === "entree" ? (ca ? "ca" : null) : ligne.etage === "financing" ? null : ((ligne.etage ?? "a_classer") as Categorie);
       const valeurs = zeros(annees);
       for (const annee of annees) {
-        const montant = sommeAnnee(serie, annee);
+        const montant = sommePeriode(serie, annee);
         if (montant === 0) continue;
         if (ligne.direction === "entree") {
           if (ca) {
-            const net = arrondir(montant - (rattachee ? sommeAnnee(rattachee, annee) : 0));
+            const net = arrondir(montant - (rattachee ? sommePeriode(rattachee, annee) : 0));
             totaux.ca[annee] += net;
             valeurs[annee] = net;
           } else hors.autres_entrees[annee] += montant;
@@ -133,7 +158,7 @@ export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): 
     }
     // Trésorerie hors P&L : BFR et emprunts, tels que le moteur les date (dans l'horizon calculé).
     for (const f of resultat.flux) {
-      const annee = Number(f.date.slice(0, 4));
+      const annee = Number(compacte(f.date).slice(0, String(annees[0] ?? "").length));
       if (!(annee in totaux.ca)) continue;
       if (f.nature === "bfr") hors.bfr[annee] += f.montant;
       else if (f.nature === "emprunt_versement") hors.emprunts_versements[annee] += f.montant;
@@ -183,7 +208,7 @@ export function pnlLongTerme(entreprise: ResultatEntreprise, annees: number[]): 
     .map((cle) => ({ cle, libelle: LIBELLES_HORS[cle], valeurs: arrondis(hors[cle]) }))
     .filter((l) => annees.some((a) => l.valeurs[a] !== 0));
 
-  return { annees, lignes, horsPnl, aClasser };
+  return { annees, lignes, horsPnl, aClasser, extraPnl: { valeurs: arrondis(totaux.extra_pnl), details: details.extra_pnl } };
 }
 
 function ecartValeurs(annees: number[], a?: Record<number, number>, b?: Record<number, number>): Record<number, number> {
@@ -223,7 +248,7 @@ export function ecartPnl(avec: PnlLongTerme, sans: PnlLongTerme): PnlLongTerme {
       return { cle, libelle: (a ?? s)!.libelle, valeurs: ecartValeurs(annees, a?.valeurs, s?.valeurs) };
     })
     .filter((l) => annees.some((an) => l.valeurs[an] !== 0));
-  return { annees, lignes, horsPnl, aClasser: avec.aClasser || sans.aClasser };
+  return { annees, lignes, horsPnl, aClasser: avec.aClasser || sans.aClasser, extraPnl: { valeurs: ecartValeurs(annees, avec.extraPnl.valeurs, sans.extraPnl.valeurs), details: [] } };
 }
 
 // ------------------------------------------------------------------------------------------------
