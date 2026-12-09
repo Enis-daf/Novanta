@@ -85,8 +85,11 @@ export async function POST(req: NextRequest) {
     if (!(await moduleActifPourOrganisation(supabase, company.id, "past"))) {
       return NextResponse.json({ error: "Accès au module Passé refusé." }, { status: 403 });
     }
-    // Onglet BFR : réservé aux offres qui l'incluent, revérifié ici (le verrou de l'onglet ne suffit pas).
-    if (!(await chargerDroitsOrganisation(supabase, company.id)).capacites.canViewWorkingCapital) {
+    // Étape « factures » : la liste des factures, aussi source du chiffre d'affaires de Passé →
+    // Général (lib/pastChiffreAffaires.ts), ouverte à tout le module Passé. Étape « reglements » :
+    // propre au BFR, réservée aux offres qui l'incluent, revérifiée ici (le verrou de l'onglet ne
+    // suffit pas).
+    if (etape === "reglements" && !(await chargerDroitsOrganisation(supabase, company.id)).capacites.canViewWorkingCapital) {
       return NextResponse.json(refusOffre("canViewWorkingCapital"), { status: 403 });
     }
     organizationId = company.id;
