@@ -361,6 +361,17 @@ input[type="checkbox"] {
   padding: 4px;
 }
 
+.barre-recherche--icone .barre-recherche__input {
+  padding-left: 32px;
+}
+
+.barre-recherche__loupe {
+  position: absolute;
+  left: 11px;
+  color: var(--couleur-texte-secondaire);
+  pointer-events: none;
+}
+
 .barre-recherche__effacer:hover {
   color: var(--couleur-accent-fonce);
 }
@@ -7069,6 +7080,24 @@ button.passe-cible--lien:focus-visible,
   gap: var(--space-2);
 }
 .strategie-rubrique__contenu[hidden] {
+  display: none;
+}
+/* Recherche dans les Entrées et Sorties : compacte, au-dessus des rubriques (filtre visuel). */
+.strategie-recherche {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 420px;
+}
+.strategie-recherche .barre-recherche {
+  flex: none;
+}
+.strategie-recherche__vide {
+  margin: 0;
+  font-size: 13px;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-ligne[hidden] {
   display: none;
 }
 /* « Déplacer vers… » */
