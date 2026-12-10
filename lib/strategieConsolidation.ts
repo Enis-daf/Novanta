@@ -8,7 +8,9 @@ import {
   ModeleStrategique,
   modeleRenseigne,
   niveauBfrResultat,
+  ReferencesExternes,
   ResultatModele,
+  scenariosRequis,
   Serie,
 } from "./strategieMoteur";
 
@@ -92,17 +94,34 @@ export interface ResultatEntreprise {
 export function calculerEntreprise(modeles: ModeleStrategique[], fin: string, options: OptionsRetenue = {}): ResultatEntreprise {
   const borne = parseDateISO(fin);
   const activite = modeles.find((m) => m.type === "activite") ?? null;
-  const reference = activite ? calculerModele(activite, { fin: borne }) : null;
+  // Références entre périmètres : toutes les lignes de la société (actives ou non) ; contributions
+  // des scénarios ajoutées au fil du calcul. Référence = aucune contribution de scénario.
+  const externes: ReferencesExternes = { lignes: new Map(), series: new Map(), enAttente: new Set() };
+  for (const m of modeles) for (const l of m.lignes) externes.lignes.set(l.id, { ligne: l, modeleId: m.id });
+  const reference = activite ? calculerModele(activite, { fin: borne, externes: { ...externes, enAttente: undefined } }) : null;
   const scenarios = new Map<string, ResultatModele>();
   const apports: ApportsScenarios = { parLigne: new Map(), horsLigne: [] };
-  for (const modele of modeles) {
-    if (modele.type !== "scenario" || !contribue(modele, options)) continue;
-    const resultat = calculerModele(modele, { fin: borne, reference });
+  // Un scénario qui s'appuie sur la ligne d'un autre est calculé après lui. L'ordre ne dépend que des
+  // références, jamais de l'ordre d'activation. Cycle (refusé à l'enregistrement) : anomalie.
+  const contributeurs = modeles.filter((m) => m.type === "scenario" && contribue(m, options));
+  const restants = new Set(contributeurs.map((m) => m.id));
+  const ordre: ModeleStrategique[] = [];
+  while (restants.size > 0) {
+    const pret = contributeurs.find((m) => restants.has(m.id) && [...scenariosRequis(m, modeles)].every((id) => !restants.has(id)));
+    const suivant = pret ?? contributeurs.find((m) => restants.has(m.id))!;
+    ordre.push(suivant);
+    restants.delete(suivant.id);
+  }
+  for (const m of ordre) externes.enAttente!.add(m.id);
+  for (const modele of ordre) {
+    externes.enAttente!.delete(modele.id);
+    const resultat = calculerModele(modele, { fin: borne, reference, externes });
+    for (const [id, serie] of resultat.propres) externes.series.set(id, serie);
     scenarios.set(modele.id, resultat);
     for (const [id, serie] of resultat.attributions) apports.parLigne.set(id, [...(apports.parLigne.get(id) ?? []), serie]);
     if (resultat.horsLigne.points.length > 0) apports.horsLigne.push(resultat.horsLigne);
   }
-  const consolidee = activite ? calculerModele(activite, { fin: borne, reference, apports }) : null;
+  const consolidee = activite ? calculerModele(activite, { fin: borne, reference, apports, externes }) : null;
   return {
     activite: consolidee,
     activiteReference: reference,

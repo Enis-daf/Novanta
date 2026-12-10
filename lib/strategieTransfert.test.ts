@@ -165,21 +165,27 @@ describe("G. Conservation des paramètres", () => {
   });
 });
 
-describe("H. Dépendances valides", () => {
-  test("COGS seul : sa base est proposée, le déplacement attend qu'elle suive", () => {
+describe("H. Dépendances entre périmètres (conservées)", () => {
+  test("COGS seul : déplacé, sa base est seulement proposée ; il suit le CA Espagne resté dans l'Activité actuelle", () => {
     const { espagne, cogs, activite, scenario } = cas();
+    const avant = pnl([activite, scenario]);
     const seul = analyserTransfert([activite, scenario], activite.id, scenario.id, [cogs.id]);
-    assert.equal(seul.resultat, null);
+    assert.ok(seul.resultat);
     assert.deepEqual(seul.proposees.map((p) => p.id), [espagne.id]);
-    const ensemble = analyserTransfert([activite, scenario], activite.id, scenario.id, [cogs.id, espagne.id]);
-    assert.ok(ensemble.resultat);
+    assert.match(seul.avertissements.join(" "), /recalculées selon les scénarios actifs/);
+    assert.deepEqual(pnl(appliquer([activite, scenario], seul)), avant);
   });
 
-  test("CA Espagne seul : COGS Espagne proposé (jamais ajouté en silence)", () => {
+  test("CA Espagne seul : COGS Espagne proposé (jamais ajouté en silence) ; s'il reste, il suit l'activation", () => {
     const { espagne, cogs, activite, scenario } = cas();
     const a = analyserTransfert([activite, scenario], activite.id, scenario.id, [espagne.id]);
-    assert.equal(a.resultat, null);
+    assert.ok(a.resultat);
     assert.deepEqual(a.proposees.map((p) => p.id), [cogs.id]);
+    const apres = appliquer([activite, scenario], a);
+    assert.deepEqual(pnl(apres), pnl([activite, scenario]));
+    const inactif = apres.map((m) => (m.id === scenario.id ? { ...m, actif: false } : m));
+    assert.equal(pnl(inactif).ca, 1_100_000);
+    assert.equal(pnl(inactif).margeBrute, 1_100_000); // COGS Espagne retombe à zéro avec sa base
   });
 
   test("répartition identique à une autre ligne : la référence suit", () => {
@@ -188,27 +194,30 @@ describe("H. Dépendances valides", () => {
     activite.lignes.push(commissions);
     assert.ok(selectionInitiale(activite, commissions.id).includes(espagne.id));
   });
-});
 
-describe("I. Blocages", () => {
-  test("charge partagée entre deux CA : jamais déplacée d'office, blocage expliqué", () => {
+  test("charge partagée entre deux CA : jamais déplacée d'office, elle reste et suit les deux bases", () => {
     const { france, espagne, cogs, activite, scenario } = cas();
     const logistique = calculee("sortie", surLignes([france.id, espagne.id]), 5, { libelle: "Logistique" });
     activite.lignes.push(logistique);
     assert.ok(!selectionInitiale(activite, espagne.id).includes(logistique.id));
     const a = analyserTransfert([activite, scenario], activite.id, scenario.id, [espagne.id, cogs.id]);
-    assert.equal(a.resultat, null);
-    assert.match(a.blocages.join(" "), /Logistique.*CA France/);
+    assert.ok(a.resultat);
+    assert.ok(a.resultat.source.lignes.some((l) => l.id === logistique.id));
+    assert.ok(!a.proposees.some((p) => p.id === logistique.id));
+    assert.deepEqual(pnl(appliquer([activite, scenario], a)), pnl([activite, scenario]));
   });
 
-  test("BFR global calculé sur la ligne : il reste, le déplacement est bloqué", () => {
+  test("BFR global calculé sur la ligne : il reste et la suit", () => {
     const { espagne, cogs, activite, scenario } = cas();
     activite.bfr = { sources: surLignes([espagne.id]), taux: 15, initial: null };
     const a = analyserTransfert([activite, scenario], activite.id, scenario.id, [espagne.id, cogs.id]);
-    assert.equal(a.resultat, null);
-    assert.match(a.blocages[0], /BFR/);
+    assert.ok(a.resultat);
+    assert.deepEqual(a.resultat.source.bfr?.sources, surLignes([espagne.id]));
+    assert.match(a.avertissements.join(" "), /recalculées/);
   });
+});
 
+describe("I. Blocages (incompatibilités réelles)", () => {
   test("ligne modifiée par un autre scénario : bloqué (pas de référence orpheline)", () => {
     const { espagne, cogs, activite, scenario } = cas();
     const prix = modele("scenario", [ligne("entree", { libelle: "Prix Espagne", montantsAnnuels: { "2028": 10_000 }, cible: { type: "lignes", ids: [espagne.id], profil: "cible" } })], { nom: "Prix" });
@@ -254,10 +263,11 @@ describe("I. Blocages", () => {
 describe("J. Atomicité", () => {
   test("transfert bloqué : aucun modèle produit, entrées non modifiées", () => {
     const { espagne, activite, scenario } = cas();
-    const avant = JSON.stringify([activite, scenario]);
-    const a = analyserTransfert([activite, scenario], activite.id, scenario.id, [espagne.id]);
+    const prix = modele("scenario", [ligne("entree", { libelle: "Prix Espagne", montantsAnnuels: { "2028": 10_000 }, cible: { type: "lignes", ids: [espagne.id], profil: "cible" } })], { nom: "Prix" });
+    const avant = JSON.stringify([activite, scenario, prix]);
+    const a = analyserTransfert([activite, scenario, prix], activite.id, scenario.id, [espagne.id]);
     assert.equal(a.resultat, null);
-    assert.equal(JSON.stringify([activite, scenario]), avant);
+    assert.equal(JSON.stringify([activite, scenario, prix]), avant);
   });
 
   test("transfert réussi : les entrées ne sont pas modifiées non plus (deux nouveaux modèles)", () => {

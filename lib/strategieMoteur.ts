@@ -440,10 +440,24 @@ export interface ApportsScenarios {
   horsLigne: Serie[]; // CA des scénarios non attribuable à une ligne précise
 }
 
+/**
+ * Références entre périmètres (Activité actuelle ↔ scénarios, scénario ↔ scénario). Une ligne peut
+ * s'appuyer sur une ligne d'un autre modèle de la société : sa CONTRIBUTION financière est celle de
+ * la ligne si son modèle contribue au calcul (Activité actuelle, scénario actif), nulle sinon — une
+ * ligne inactive n'est jamais une ligne introuvable. Son PROFIL de répartition (saisonnalité), lui,
+ * ne dépend pas de l'activation.
+ */
+export interface ReferencesExternes {
+  lignes: Map<string, { ligne: LigneStrategique; modeleId: string }>; // toutes les lignes de la société
+  series: Map<string, Serie>; // lignes des scénarios contributeurs déjà calculés
+  enAttente?: Set<string>; // scénarios contributeurs non encore calculés (ordre impossible : anomalie)
+}
+
 export interface ContexteCalcul {
   fin: Date; // borne des flux de trésorerie ; les séries vont jusqu'au 31/12 de son année
   reference?: ResultatModele | null; // Activité actuelle de référence (sources « activite », options non cochées)
   apports?: ApportsScenarios; // Activité actuelle seulement : passe consolidée
+  externes?: ReferencesExternes; // lignes des autres modèles (lib/strategieConsolidation.ts::calculerEntreprise)
 }
 
 export interface ResultatModele {
@@ -481,6 +495,23 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
   const consolide = !!ctx.apports && modele.type === "activite";
   const reference = ctx.reference ?? null;
 
+  // Ligne d'un AUTRE modèle prise comme base : sa contribution (nulle si son modèle ne contribue pas),
+  // ou null si la société ne la connaît pas. Une ligne de l'Activité actuelle vue d'un scénario : sa
+  // série de référence, comme le périmètre « Activité actuelle ».
+  const contributionExterne = (ligne: LigneStrategique | null, id: string): Serie | null => {
+    const connue = ctx.externes?.lignes.get(id);
+    if (!connue || connue.modeleId === modele.id) return null;
+    if (reference && connue.modeleId === reference.modele.id) return reference.propres.get(id) ?? serieVide();
+    if (ctx.externes!.enAttente?.has(connue.modeleId)) {
+      signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : dépendance circulaire entre scénarios.`);
+      return serieVide();
+    }
+    return ctx.externes!.series.get(id) ?? serieVide();
+  };
+  // Définition d'une ligne, quel que soit son modèle (profil de répartition).
+  const ligneConnue = (id: string): LigneStrategique | undefined =>
+    parId.get(id) ?? ctx.externes?.lignes.get(id)?.ligne ?? reference?.modele.lignes.find((l) => l.id === id);
+
   // Poids mensuels effectifs (référence dynamique à une autre ligne, résolue à chaque calcul).
   const poidsResolus = new Map<string, number[] | null>();
   const poidsDe = (ligne: LigneStrategique, chemin: string[] = []): number[] | null => {
@@ -491,7 +522,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
       signaler(ligne.id, `${libelleDe(ligne)} : répartition circulaire.`);
       resultat = null;
     } else {
-      const ref = parId.get(ligne.repartitionRef);
+      const ref = ligneConnue(ligne.repartitionRef);
       if (!ref || !aRepartition(ref)) {
         signaler(ligne.id, `${libelleDe(ligne)} : la ligne de référence de la répartition est introuvable.`);
         resultat = null;
@@ -549,7 +580,10 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
         const source = reference.modele.lignes.find((l) => l.id === id);
         const s = reference.propres.get(id);
         if (!source || !s) {
-          signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : une ligne de base de l'Activité actuelle est introuvable.`);
+          // Ligne déplacée depuis dans un scénario : même référence, contribution selon son activation.
+          const externe = contributionExterne(ligne, id);
+          if (externe) parts.push({ serie: externe, coef: 1 });
+          else signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : une ligne de base de l'Activité actuelle est introuvable.`);
           continue;
         }
         parts.push({ serie: s, coef: 1 });
@@ -561,7 +595,13 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     const parts: { serie: Serie; coef: number }[] = [];
     for (const id of selection.ids) {
       const source = parId.get(id);
-      if (!source || source.id === ligne?.id) {
+      if (!source) {
+        const externe = contributionExterne(ligne, id);
+        if (externe) parts.push({ serie: externe, coef: 1 });
+        else signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : une ligne de base est introuvable.`);
+        continue;
+      }
+      if (source.id === ligne?.id) {
         signaler(ligne?.id ?? null, `${ligne ? libelleDe(ligne) : "BFR"} : une ligne de base est introuvable.`);
         continue;
       }
@@ -1083,4 +1123,90 @@ export function cycleDependances(modele: ModeleStrategique): string[] | null {
     const l = parId.get(id);
     return l?.libelle.trim() || "(sans libellé)";
   });
+}
+
+// ------------------------------------------------------------------------------------------------
+// Dépendances entre périmètres (Activité actuelle ↔ scénarios, scénario ↔ scénario)
+// ------------------------------------------------------------------------------------------------
+
+/** Lignes, de tout modèle, dont dépend une ligne (bases, répartition, CA modifié). */
+export function referencesLigne(ligne: LigneStrategique, modele: ModeleStrategique, activite: ModeleStrategique | null): string[] {
+  const ids: string[] = [];
+  if (ligne.repartitionRef) ids.push(ligne.repartitionRef);
+  const caDe = (m: ModeleStrategique | null) => (m ? m.lignes.filter((l) => estLigneCa(l) && l.id !== ligne.id).map((l) => l.id) : []);
+  if (ligne.mode === "calcule" && ligne.sources) {
+    if (ligne.sources.type === "lignes") ids.push(...ligne.sources.ids);
+    else ids.push(...caDe(ligne.sources.perimetre === "activite" ? activite : modele));
+  }
+  if (ligne.cible && ligne.cible !== "aucune") ids.push(...(ligne.cible.type === "lignes" ? ligne.cible.ids : caDe(activite)));
+  return ids;
+}
+
+/** Premier cycle de dépendances de la société, toutes lignes confondues (A → B → A), ou null. */
+export function cycleSociete(modeles: ModeleStrategique[]): string[] | null {
+  const activite = modeles.find((m) => m.type === "activite") ?? null;
+  const proprietaire = new Map<string, { ligne: LigneStrategique; modele: ModeleStrategique }>();
+  for (const m of modeles) for (const l of m.lignes) proprietaire.set(l.id, { ligne: l, modele: m });
+  const etat = new Map<string, "encours" | "fait">();
+  const pile: string[] = [];
+  let trouve: string[] | null = null;
+  const visiter = (id: string): boolean => {
+    if (etat.get(id) === "fait") return false;
+    if (etat.get(id) === "encours") {
+      trouve = [...pile.slice(pile.indexOf(id)), id];
+      return true;
+    }
+    const p = proprietaire.get(id);
+    if (!p) return false;
+    etat.set(id, "encours");
+    pile.push(id);
+    for (const dep of referencesLigne(p.ligne, p.modele, activite)) if (visiter(dep)) return true;
+    pile.pop();
+    etat.set(id, "fait");
+    return false;
+  };
+  for (const id of proprietaire.keys()) if (visiter(id)) break;
+  if (!trouve) return null;
+  return (trouve as string[]).map((id) => proprietaire.get(id)?.ligne.libelle.trim() || "(sans libellé)");
+}
+
+/**
+ * Scénarios dont un scénario utilise la CONTRIBUTION (bases de ses lignes et de son BFR ; une
+ * répartition n'emprunte qu'un profil). Sert à l'ordre de calcul.
+ */
+export function scenariosRequis(scenario: ModeleStrategique, modeles: ModeleStrategique[]): Set<string> {
+  const proprietaire = new Map<string, ModeleStrategique>();
+  for (const m of modeles) for (const l of m.lignes) proprietaire.set(l.id, m);
+  const ids = [...scenario.lignes.flatMap((l) => (l.mode === "calcule" && l.sources?.type === "lignes" ? l.sources.ids : [])), ...(scenario.bfr?.sources.type === "lignes" ? scenario.bfr.sources.ids : [])];
+  const requis = new Set<string>();
+  for (const id of ids) {
+    const m = proprietaire.get(id);
+    if (m && m.type === "scenario" && m.id !== scenario.id) requis.add(m.id);
+  }
+  return requis;
+}
+
+/** Deux scénarios (ou plus) qui s'appuient l'un sur l'autre : aucun ordre de calcul possible. */
+export function cycleScenarios(modeles: ModeleStrategique[]): string[] | null {
+  const scenarios = modeles.filter((m) => m.type === "scenario");
+  const requis = new Map(scenarios.map((s) => [s.id, scenariosRequis(s, modeles)]));
+  const etat = new Map<string, "encours" | "fait">();
+  const pile: string[] = [];
+  let trouve: string[] | null = null;
+  const visiter = (id: string): boolean => {
+    if (etat.get(id) === "fait") return false;
+    if (etat.get(id) === "encours") {
+      trouve = [...pile.slice(pile.indexOf(id)), id];
+      return true;
+    }
+    etat.set(id, "encours");
+    pile.push(id);
+    for (const dep of requis.get(id) ?? []) if (visiter(dep)) return true;
+    pile.pop();
+    etat.set(id, "fait");
+    return false;
+  };
+  for (const s of scenarios) if (visiter(s.id)) break;
+  if (!trouve) return null;
+  return (trouve as string[]).map((id) => scenarios.find((s) => s.id === id)?.nom.trim() || "sans nom");
 }

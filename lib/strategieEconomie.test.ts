@@ -465,8 +465,9 @@ describe("TEST Q — compatibilité des modèles existants", () => {
   test("Activité actuelle : ligne encore utilisée par un scénario → enregistrement refusé", () => {
     const { ca, activite } = entreprise();
     const { scenario } = hausse(10, lignesActivite(ca.id));
-    assert.match(referencesActiviteRompues({ ...activite, lignes: activite.lignes.filter((l) => l.id !== ca.id) }, [scenario]) ?? "", /sert de base au scénario/);
-    assert.equal(referencesActiviteRompues(activite, [scenario]), null);
+    // Règle généralisée (dépendances entre périmètres) : comparaison avec la version enregistrée.
+    assert.match(referencesActiviteRompues({ ...activite, lignes: activite.lignes.filter((l) => l.id !== ca.id) }, [activite, scenario]) ?? "", /sert à .*scénario/);
+    assert.equal(referencesActiviteRompues(activite, [activite, scenario]), null);
   });
 });
 

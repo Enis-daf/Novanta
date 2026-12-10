@@ -1,7 +1,7 @@
 import { estDateValide, parseDateISO } from "./dates";
 import { NOMBRE_MOIS, totalDansTolerance, totalPonderations } from "./saisonnalite";
 import { estGroupeEtage } from "./futurPnl";
-import { aRepartition, cycleDependances, montantsCroissance } from "./strategieMoteur";
+import { aRepartition, cycleDependances, cycleScenarios, cycleSociete, montantsCroissance } from "./strategieMoteur";
 import { estLigneCa } from "./strategieMoteur";
 import type { BfrStrategique, CibleCa, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
 import type { CleOrigine, OrigineFutur } from "./strategieImportFutur";
@@ -275,7 +275,8 @@ function validerSelection(
   nom: string,
   m: ModeleStrategique,
   activite: ModeleStrategique | null,
-  autoriserActivite: boolean
+  autoriserActivite: boolean,
+  externes: Map<string, LigneStrategique> = new Map()
 ): { ok: true; valeur: SelectionSources } | { ok: false; erreur: string } {
   if (!sel || typeof sel !== "object") return { ok: false, erreur: `${nom} : choisissez la base de calcul.` };
   const s = sel as SelectionSources;
@@ -289,7 +290,9 @@ function validerSelection(
   const lignes = s.perimetre === "activite" ? activite!.lignes : m.lignes;
   for (const id of ids) {
     if (id === ligneId) return { ok: false, erreur: `${nom} : une ligne ne peut pas être sa propre base.` };
-    if (!lignes.some((l) => l.id === id)) return { ok: false, erreur: `${nom} : une ligne de base est introuvable.` };
+    // Une ligne d'un autre modèle de la société (Activité actuelle, scénario, actif ou non) est une base
+    // valide : sa contribution suit l'activation de son modèle (lib/strategieMoteur.ts).
+    if (!lignes.some((l) => l.id === id) && !externes.has(id)) return { ok: false, erreur: `${nom} : une ligne de base est introuvable.` };
   }
   // L'option n'a de sens que pour l'Activité actuelle, sur une sélection de lignes (le CA total
   // inclut toujours les scénarios actifs).
@@ -351,10 +354,10 @@ function validerCible(
   return { valeur };
 }
 
-function validerRepartition(l: LigneStrategique, nom: string, m: ModeleStrategique): string | null {
+function validerRepartition(l: LigneStrategique, nom: string, m: ModeleStrategique, externes: Map<string, LigneStrategique>): string | null {
   if (l.ponderations !== null && l.repartitionRef) return `${nom} : choisissez une seule répartition.`;
   if (l.repartitionRef) {
-    const ref = m.lignes.find((x) => x.id === l.repartitionRef);
+    const ref = m.lignes.find((x) => x.id === l.repartitionRef) ?? externes.get(l.repartitionRef);
     if (!ref || ref.id === l.id) return `${nom} : la ligne de référence de la répartition est introuvable.`;
     if (!aRepartition(ref)) return `${nom} : la ligne de référence n'a pas de répartition mensuelle.`;
   } else if (l.ponderations !== null) {
@@ -371,7 +374,12 @@ function validerRepartition(l: LigneStrategique, nom: string, m: ModeleStrategiq
  * l'utilisateur. Mêmes règles que les contraintes de la base, vérifiées avant l'appel. `activite` :
  * l'Activité actuelle enregistrée (sources des scénarios).
  */
-export function validerModele(corps: unknown, activite: ModeleStrategique | null = null): { ok: true; valeur: ModeleStrategique } | { ok: false; erreur: string } {
+export function validerModele(
+  corps: unknown,
+  activite: ModeleStrategique | null = null,
+  // Modèles enregistrés de la société : bases dans d'autres modèles, cycles entre périmètres.
+  societe: ModeleStrategique[] = []
+): { ok: true; valeur: ModeleStrategique } | { ok: false; erreur: string } {
   if (!corps || typeof corps !== "object") return { ok: false, erreur: "Modèle invalide." };
   const m = corps as ModeleStrategique;
   if (typeof m.id !== "string" || !UUID.test(m.id)) return { ok: false, erreur: "Identifiant de modèle invalide." };
@@ -383,10 +391,14 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
   if (m.lignes.length > 100 || m.emprunts.length > 20) return { ok: false, erreur: "Trop de lignes." };
   const signe = m.type === "scenario";
   const activiteRef = activite && activite.id !== m.id ? activite : null;
+  const externes = new Map<string, LigneStrategique>();
+  for (const autre of societe) if (autre.id !== m.id) for (const l of autre.lignes ?? []) externes.set(l.id, l);
 
   const ids = new Set<string>();
   for (const l of m.lignes) {
     if (!l || typeof l.id !== "string" || !UUID.test(l.id) || ids.has(l.id)) return { ok: false, erreur: "Identifiant de ligne invalide." };
+    // Une ligne appartient à un seul modèle : un identifiant déjà porté ailleurs la déplacerait sans le dire.
+    if (externes.has(l.id)) return { ok: false, erreur: "Identifiant de ligne déjà utilisé dans un autre modèle." };
     ids.add(l.id);
   }
   const lignes: LigneStrategique[] = [];
@@ -427,7 +439,7 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
     if (aRepartition(ligne)) {
       if (!dateAncrageValide(ligne.dateDebut)) return { ok: false, erreur: `${nom} : date de début obligatoire, jour 1 à 28.` };
       if (ligne.dateFin !== null && (!estDateValide(ligne.dateFin) || ligne.dateFin < ligne.dateDebut)) return { ok: false, erreur: `${nom} : date de fin invalide.` };
-      const repartition = validerRepartition(ligne, nom, m);
+      const repartition = validerRepartition(ligne, nom, m, externes);
       if (repartition) return { ok: false, erreur: repartition };
     }
 
@@ -451,7 +463,7 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
         }
       }
     } else if (ligne.mode === "calcule") {
-      const sel = validerSelection(ligne.sources, ligne.id, nom, m, activiteRef, true);
+      const sel = validerSelection(ligne.sources, ligne.id, nom, m, activiteRef, true, externes);
       if (!sel.ok) return sel;
       ligne.sources = sel.valeur;
       if (!fini(ligne.taux) || Math.abs(ligne.taux) > 1000 || (!signe && ligne.taux < 0)) return { ok: false, erreur: `${nom} : coefficient invalide.` };
@@ -490,10 +502,17 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
 
   const cycle = cycleDependances(valide);
   if (cycle) return { ok: false, erreur: cycle.length <= 2 && cycle[0] === cycle[cycle.length - 1] ? `« ${cycle[0]} » : une ligne de CA ne peut pas se calculer sur un total qui la contient.` : `Dépendance circulaire : ${cycle.join(" → ")}.` };
+  if (societe.length > 0) {
+    const ensemble = [...societe.filter((x) => x.id !== m.id), valide];
+    const global = cycleSociete(ensemble);
+    if (global) return { ok: false, erreur: `Dépendance circulaire entre modèles : ${global.join(" → ")}.` };
+    const scenarios = cycleScenarios(ensemble);
+    if (scenarios) return { ok: false, erreur: `Les scénarios ${scenarios.map((n) => `« ${n} »`).join(" et ")} s'appuient l'un sur l'autre : aucun ordre de calcul possible. Regroupez ces lignes dans un seul scénario.` };
+  }
 
   if (m.bfr !== null) {
     if (!m.bfr || typeof m.bfr !== "object") return { ok: false, erreur: "BFR invalide." };
-    const sel = validerSelection(m.bfr.sources, null, "BFR", valide, null, false);
+    const sel = validerSelection(m.bfr.sources, null, "BFR", valide, null, false, externes);
     if (!sel.ok) return sel;
     if (!fini(m.bfr.taux) || m.bfr.taux < 0 || m.bfr.taux > 100) return { ok: false, erreur: "BFR : taux entre 0 et 100 %." };
     if (m.bfr.initial !== null && (!fini(m.bfr.initial) || m.bfr.initial < 0)) return { ok: false, erreur: "BFR : niveau initial invalide." };
@@ -515,24 +534,44 @@ export function validerModele(corps: unknown, activite: ModeleStrategique | null
   return { ok: true, valeur: valide };
 }
 
+/** Lignes qu'une ligne désigne explicitement (bases, répartition, CA modifié), tous modèles confondus. */
+function referencesExplicites(l: LigneStrategique): string[] {
+  return [
+    ...(l.mode === "calcule" && l.sources?.type === "lignes" ? l.sources.ids : []),
+    ...(l.repartitionRef ? [l.repartitionRef] : []),
+    ...(l.cible && l.cible !== "aucune" && l.cible.type === "lignes" ? l.cible.ids : []),
+  ];
+}
+
 /**
- * Activité actuelle : lignes supprimées alors qu'un scénario s'en sert de base. Jamais de bascule
- * silencieuse : l'enregistrement est refusé, avec les scénarios concernés.
+ * Lignes retirées d'un modèle (suppression, modèle supprimé) alors qu'un AUTRE modèle s'en sert
+ * (base, répartition, CA modifié, BFR). Jamais de référence orpheline : l'enregistrement est refusé.
+ * `modeles` : modèles enregistrés de la société.
  */
-export function referencesActiviteRompues(activite: ModeleStrategique, modeles: ModeleStrategique[]): string | null {
-  const restantes = new Set(activite.lignes.map((l) => l.id));
-  for (const scenario of modeles) {
-    if (scenario.type !== "scenario") continue;
-    for (const l of scenario.lignes) {
-      const sel = l.sources;
-      const cible = l.cible && l.cible !== "aucune" && l.cible.type === "lignes" ? l.cible.ids : [];
-      const ids = [...(sel && sel.perimetre === "activite" && sel.type === "lignes" ? sel.ids : []), ...cible];
-      if (ids.some((id) => !restantes.has(id))) {
-        return `Une ligne supprimée sert de base au scénario « ${scenario.nom} » (ligne « ${l.libelle} ») : modifiez d'abord ce scénario.`;
+export function referencesRompues(modele: ModeleStrategique, modeles: ModeleStrategique[]): string | null {
+  const avant = modeles.find((m) => m.id === modele.id);
+  if (!avant) return null;
+  const restantes = new Set(modele.lignes.map((l) => l.id));
+  const retirees = new Set(avant.lignes.map((l) => l.id).filter((id) => !restantes.has(id)));
+  if (retirees.size === 0) return null;
+  const nomModele = (m: ModeleStrategique) => (m.type === "activite" ? "Activité actuelle" : `scénario « ${m.nom} »`);
+  for (const autre of modeles) {
+    if (autre.id === modele.id) continue;
+    for (const l of autre.lignes) {
+      if (referencesExplicites(l).some((id) => retirees.has(id))) {
+        return `Une ligne retirée sert à « ${l.libelle} » (${nomModele(autre)}) : modifiez d'abord cette ligne.`;
       }
+    }
+    if (autre.bfr?.sources.type === "lignes" && autre.bfr.sources.ids.some((id) => retirees.has(id))) {
+      return `Une ligne retirée sert de base au BFR (${nomModele(autre)}) : modifiez d'abord ce BFR.`;
     }
   }
   return null;
+}
+
+/** Ancien nom (Activité actuelle) : même règle, tous modèles. */
+export function referencesActiviteRompues(activite: ModeleStrategique, modeles: ModeleStrategique[]): string | null {
+  return referencesRompues(activite, modeles);
 }
 
 // Seul l'état actif / inactif se bascule : la distinction Planifié / En exécution n'existe plus.
