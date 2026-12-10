@@ -6,11 +6,13 @@ import { FluxDate, HORIZONS_STRATEGIQUES, HorizonStrategique, projectionStrategi
 import type { ModeleStrategique } from "@/lib/strategieMoteur";
 import type { DonneesFutur } from "@/lib/strategieImportFutur";
 import { AVERTISSEMENT_ACTIVITE, LIBELLES_HORIZON, libelleMois, nouveauModele } from "@/lib/strategieEcran";
+import IconTelechargement from "@/components/IconTelechargement";
 import StrategieCourbe from "@/components/StrategieCourbe";
 import StrategieFiche from "@/components/StrategieFiche";
 import StrategieHistogramme from "@/components/StrategieHistogramme";
 import StrategiePnl from "@/components/StrategiePnl";
 import { pnlLongTerme } from "@/lib/strategiePnl";
+import { composerPnlHybride, ConstatPasse, DonneesFuturPnl, entreesPnlHybride, ReponsePnlConstate } from "@/lib/pnlHybride";
 import { anneesProjection, CleIndicateur, indicateursAnnuels } from "@/lib/strategieIndicateurs";
 
 const LIBELLES_INDICATEUR: Record<CleIndicateur, string> = { ca: "CA", ebitda: "EBITDA", cash: "Cash en banque" };
@@ -23,13 +25,14 @@ interface StrategieVueProps {
   fluxTactiques: FluxDate[];
   modeles: ModeleStrategique[];
   futur: DonneesFutur;
+  futurPnl?: DonneesFuturPnl | null;
   onModelesModifies: () => void;
 }
 
 // Vue Long terme (offre Pilotage) : trésorerie TOTALE de l'entreprise à 1 / 3 / 5 ans — Futur
 // jusqu'à J+180, puis l'Activité actuelle, plus les scénarios actifs. Pas d'« avec / sans » ici :
 // c'est le rôle de la fiche scénario.
-export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, futur, onModelesModifies }: StrategieVueProps) {
+export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, futur, futurPnl = null, onModelesModifies }: StrategieVueProps) {
   const [horizon, setHorizon] = useState<HorizonStrategique>(60);
   const [ouvert, setOuvert] = useState<ModeleStrategique | null>(null);
   const [courbeVisible, setCourbeVisible] = useState(false);
@@ -39,6 +42,8 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState<string | null>(null);
+  const [exportEnCours, setExportEnCours] = useState(false);
+  const [erreurExport, setErreurExport] = useState<string | null>(null);
 
   // Le message d'un déplacement ne vaut que pour le retour qui le suit.
   useEffect(() => {
@@ -52,8 +57,28 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
     () => projectionStrategique({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles }),
     [soldeInitial, dateDepart, horizon, fluxTactiques, modeles]
   );
-  // P&L : années de l'horizon, hypothèses économiques (consolidation de l'entreprise, sans frontière).
-  const pnl = useMemo(() => pnlLongTerme(projection.entreprise, anneesProjection(projection)), [projection]);
+  // Constat du Passé (lecture seule) pour l'année en cours du P&L. Indisponible (offre, axe, réseau) :
+  // le P&L reste 100 % Long terme, comme avant.
+  const [constat, setConstat] = useState<ConstatPasse | null>(null);
+  useEffect(() => {
+    setConstat(null);
+    if (!accessToken) return;
+    let annule = false;
+    fetch(`/api/strategique/pnl-constate?dateDepart=${encodeURIComponent(dateDepart)}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+      .then((r) => (r.ok ? (r.json() as Promise<ReponsePnlConstate>) : null))
+      .then((reponse) => {
+        if (!annule && reponse?.disponible) setConstat(reponse.constat);
+      })
+      .catch((e) => console.error("[strategique] constat du Passé illisible", e));
+    return () => {
+      annule = true;
+    };
+  }, [accessToken, dateDepart]);
+  const hybride = useMemo(() => entreesPnlHybride(constat, futurPnl, dateDepart), [constat, futurPnl, dateDepart]);
+
+  // P&L : années de l'horizon. Année en cours : mois clos constatés (Passé) + mois restant à courir
+  // (Futur) ; années suivantes : hypothèses économiques Long terme intégrales (lib/pnlHybride.ts).
+  const pnl = useMemo(() => composerPnlHybride(pnlLongTerme(projection.entreprise, anneesProjection(projection)), hybride), [projection, hybride]);
   // Histogrammes : valeurs LUES sur le P&L (CA, EBITDA) et la projection consolidée (cash).
   const indicateurs = useMemo(() => indicateursAnnuels(projection, pnl), [projection, pnl]);
   const barres = indicateurs.map((i) => ({
@@ -65,6 +90,29 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
         : String(i.annee),
   }));
   const derniere = indicateurs[indicateurs.length - 1];
+
+  // Export Excel d'audit : état AFFICHÉ (modèles enregistrés, scénarios actifs, horizon choisi), calculé
+  // par le même moteur (lib/strategieExport.ts). Rien n'est enregistré ni modifié. Librairie Excel
+  // chargée au clic seulement, comme l'export de Futur.
+  const exporterExcel = async () => {
+    setExportEnCours(true);
+    setErreurExport(null);
+    try {
+      const { genererExportLongTerme, nomFichierExportLongTerme } = await import("@/lib/strategieExport");
+      const blob = await genererExportLongTerme({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles, hybride });
+      const url = URL.createObjectURL(blob);
+      const lien = document.createElement("a");
+      lien.href = url;
+      lien.download = nomFichierExportLongTerme();
+      lien.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      console.error("[strategique] export Excel échoué", e);
+      setErreurExport("L'export Excel n'a pas pu être généré.");
+    } finally {
+      setExportEnCours(false);
+    }
+  };
 
   const basculer = async (scenario: ModeleStrategique) => {
     if (!accessToken) return;
@@ -148,8 +196,15 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
             Futur jusqu&apos;au {libelleJour(projection.frontiere)}, puis l&apos;Activité actuelle — plus les scénarios cochés.
           </p>
         </div>
-        {selecteurHorizon}
+        {/* Export d'audit dans l'en-tête : visible même quand l'évolution est repliée (un seul bouton). */}
+        <div className="strategie-entete__actions">
+          {selecteurHorizon}
+          <button type="button" className="btn-secondaire btn-export" onClick={exporterExcel} disabled={exportEnCours}>
+            {exportEnCours ? "Export…" : "Exporter Excel"} <IconTelechargement />
+          </button>
+        </div>
       </div>
+      {erreurExport && <p className="fiabilite-alerte">{erreurExport}</p>}
 
       {!projection.activiteRenseignee && <p className="fiabilite-alerte strategie-alerte">{AVERTISSEMENT_ACTIVITE}</p>}
       {projection.anomalies.length > 0 && (
@@ -178,19 +233,19 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
         {courbeVisible && (
           <div className="strategie-evolution">
             <div className="selecteur" role="radiogroup" aria-label="Vue de l'évolution">
-              {(
-                [
-                  ["pnl", "P&L annuel"],
-                  ["graphiques", "Graphiques"],
-                ] as const
-              ).map(([cle, texte]) => (
-                <button key={cle} type="button" role="radio" aria-checked={vueEvolution === cle} className={`btn-secondaire${vueEvolution === cle ? " btn-module--actif" : ""}`} onClick={() => setVueEvolution(cle)}>
-                  {texte}
-                </button>
-              ))}
+                {(
+                  [
+                    ["pnl", "P&L annuel"],
+                    ["graphiques", "Graphiques"],
+                  ] as const
+                ).map(([cle, texte]) => (
+                  <button key={cle} type="button" role="radio" aria-checked={vueEvolution === cle} className={`btn-secondaire${vueEvolution === cle ? " btn-module--actif" : ""}`} onClick={() => setVueEvolution(cle)}>
+                    {texte}
+                  </button>
+                ))}
             </div>
             {vueEvolution === "pnl" ? (
-              <StrategiePnl pnl={pnl} />
+              <StrategiePnl pnl={pnl} anneesMarquees={hybride ? [hybride.annee] : []} limites={hybride?.limites ?? []} />
             ) : (
               <div className="strategie-graphiques">
                 <div className="selecteur" role="radiogroup" aria-label="Indicateur">

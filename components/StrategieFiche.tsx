@@ -1,6 +1,7 @@
 "use client";
 
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import BarreRecherche from "@/components/BarreRecherche";
 import DateField from "@/components/DateField";
 import StrategieCourbe from "@/components/StrategieCourbe";
 import StrategiePnl from "@/components/StrategiePnl";
@@ -38,6 +39,7 @@ import {
   type DonneesFutur,
 } from "@/lib/strategieImportFutur";
 import { analyserTransfert, selectionInitiale } from "@/lib/strategieTransfert";
+import { filtrerLignes, libelleResultats, lignesMaintenues, rubriqueRepliee } from "@/lib/strategieRecherche";
 import { anneesSaisie, AVERTISSEMENT_ACTIVITE, EXPLICATION_SCENARIO, explicationCalculee, libelleMois, nouvelEmprunt, nouvelleLigne } from "@/lib/strategieEcran";
 
 interface StrategieFicheProps {
@@ -124,6 +126,14 @@ export default function StrategieFiche(props: StrategieFicheProps) {
   const [remplacement, setRemplacement] = useState<{ ligneId: string; message: string; appliquer: () => void } | null>(null);
   // Rubriques Entrées / Sorties repliées : purement visuel (le contenu reste monté, rien ne change).
   const [replies, setReplies] = useState<Set<DirectionLigne>>(new Set());
+  // Recherche dans les Entrées et Sorties : filtre STRICTEMENT visuel (lib/strategieRecherche.ts).
+  // Le modèle complet reste la seule source du calcul, de l'enregistrement et de l'export ; les
+  // lignes masquées restent montées (aucune saisie perdue). Pendant une recherche, le repliement
+  // vit dans `repliesRecherche` : la préférence `replies` n'est jamais touchée et revient intacte.
+  // Réinitialisée au changement de modèle (la fiche est remontée : clé = identifiant du modèle).
+  const [recherche, setRecherche] = useState("");
+  const [repliesRecherche, setRepliesRecherche] = useState<Set<DirectionLigne>>(new Set());
+  const maintenuesRef = useRef<ReturnType<typeof lignesMaintenues>>({ requete: "", lignes: [], ids: new Set() });
   // « Déplacer vers… » : ligne d'origine, destination choisie, lignes cochées.
   const [deplacement, setDeplacement] = useState<{ ligneId: string; destination: string | null; selection: string[] } | null>(null);
   const [enDeplacement, setEnDeplacement] = useState(false);
@@ -964,11 +974,12 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     );
   };
 
-  const editeurLigne = (ligne: LigneStrategique) => {
+  // `masquee` : hors des résultats d'une recherche — la ligne reste montée (saisie conservée).
+  const editeurLigne = (ligne: LigneStrategique, masquee = false) => {
     const intentionVisible = estScenario && ligne.direction === "entree" && ligne.nature !== "autre";
     const cible = cibleDeLigne(ligne);
     return (
-    <div key={ligne.id} className="strategie-ligne">
+    <div key={ligne.id} className="strategie-ligne" hidden={masquee}>
       {intentionVisible && (
         <div className="selecteur" role="radiogroup" aria-label="Impact sur le CA">
           {(
@@ -1007,24 +1018,19 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             Futur
           </span>
         )}
+        {/* Ordre identique pour les entrées et les sorties : libellé, étage P&L (nature pour une entrée),
+            type de calcul, déplacer, supprimer. Même gabarit pour les deux sélecteurs. */}
         {ligne.direction === "entree" && !cible && (
-          <select value={ligne.nature ?? "ca"} aria-label="Nature de l'entrée" onChange={(e) => majLigne(ligne.id, { nature: e.target.value as "ca" | "autre" })}>
+          <select className="strategie-ligne__choix" value={ligne.nature ?? "ca"} aria-label="Nature de l'entrée" onChange={(e) => majLigne(ligne.id, { nature: e.target.value as "ca" | "autre" })}>
             <option value="ca">Chiffre d&apos;affaires</option>
             <option value="autre">Autre entrée (subvention, apport…)</option>
-          </select>
-        )}
-        {!cible && (
-          <select value={ligne.mode} aria-label="Type de ligne" onChange={(e) => changerMode(ligne, e.target.value as ModeLigne)}>
-            <option value="annuel">Montants annuels</option>
-            <option value="calcule">Calculée (base × %)</option>
-            <option value="ponctuel">Ponctuelle</option>
           </select>
         )}
         {ligne.direction === "sortie" && (
           <select
             value={ligne.etage ?? ""}
             aria-label="Étage P&L"
-            className={ligne.etage ? undefined : "strategie-etage--a-classer"}
+            className={`strategie-ligne__choix${ligne.etage ? "" : " strategie-etage--a-classer"}`}
             onChange={(e) => majLigne(ligne.id, { etage: (e.target.value || null) as EtageLongTerme | null })}
           >
             <option value="">{LIBELLE_A_CLASSER}</option>
@@ -1033,6 +1039,13 @@ export default function StrategieFiche(props: StrategieFicheProps) {
                 {g.libelle}
               </option>
             ))}
+          </select>
+        )}
+        {!cible && (
+          <select className="strategie-ligne__choix" value={ligne.mode} aria-label="Type de ligne" onChange={(e) => changerMode(ligne, e.target.value as ModeLigne)}>
+            <option value="annuel">Montants annuels</option>
+            <option value="calcule">Calculée (base × %)</option>
+            <option value="ponctuel">Ponctuelle</option>
           </select>
         )}
         {deplacable(ligne) && (
@@ -1201,12 +1214,30 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     );
   };
 
+  // Recherche : lignes affichées par rubrique. Les lignes modifiées ou ajoutées pendant la recherche
+  // restent visibles jusqu'au prochain changement de requête, même si leur libellé ne correspond
+  // plus. Calculé au rendu (jamais un rendu de retard : une ligne en cours de saisie ne clignote pas).
+  maintenuesRef.current = lignesMaintenues(maintenuesRef.current, recherche, modele.lignes);
+  const filtre = filtrerLignes(modele.lignes, recherche, maintenuesRef.current.ids);
+  const changerRecherche = (valeur: string) => {
+    setRecherche(valeur);
+    setRepliesRecherche(new Set()); // nouvelle requête : rubriques avec résultats dépliées
+  };
+
   // Rubrique repliable : titre et nombre de lignes toujours visibles ; contenu masqué, jamais démonté
   // (aucune saisie perdue, aucun calcul touché).
   const section = (direction: DirectionLigne, titre: string, bouton: string) => {
     const lignesRubrique = modele.lignes.filter((l) => l.direction === direction);
-    const replie = replies.has(direction);
+    const resultat = filtre.rubriques[direction];
+    const sansResultat = filtre.active && resultat.resultats === 0;
+    const replie = rubriqueRepliee(direction, filtre, replies, repliesRecherche);
     const idContenu = `rubrique-${direction}`;
+    const basculer = (r: Set<DirectionLigne>) => {
+      const n = new Set(r);
+      if (n.has(direction)) n.delete(direction);
+      else n.add(direction);
+      return n;
+    };
     return (
       <section className="strategie-bloc" aria-label={titre}>
         <h4 className="strategie-rubrique__titre">
@@ -1215,28 +1246,23 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             className="strategie-pnl__chevron"
             aria-expanded={!replie}
             aria-controls={idContenu}
-            onClick={() =>
-              setReplies((r) => {
-                const n = new Set(r);
-                if (n.has(direction)) n.delete(direction);
-                else n.add(direction);
-                return n;
-              })
-            }
+            disabled={sansResultat}
+            onClick={() => (filtre.active ? setRepliesRecherche(basculer) : setReplies(basculer))}
           >
             <span aria-hidden="true">{replie ? "▸" : "▾"}</span> {titre}{" "}
             <span className="strategie-rubrique__compte">
-              ({lignesRubrique.length} ligne{lignesRubrique.length > 1 ? "s" : ""})
+              {filtre.active ? `— ${libelleResultats(resultat)}` : `(${lignesRubrique.length} ligne${lignesRubrique.length > 1 ? "s" : ""})`}
             </span>
           </button>
         </h4>
+        {sansResultat && !filtre.aucunResultat && <p className="strategie-recherche__vide">Aucune {direction === "entree" ? "entrée" : "sortie"} correspondante.</p>}
         <div id={idContenu} className="strategie-rubrique__contenu" hidden={replie}>
           {estScenario && (
             <p className="fiabilite-note">
               {direction === "entree" ? "Montant négatif = baisse des encaissements (ex. perte d'un client)." : "Montant négatif = économie de dépense (ex. suppression d'un poste)."}
             </p>
           )}
-          {lignesRubrique.map(editeurLigne)}
+          {lignesRubrique.map((l) => editeurLigne(l, !resultat.visibles.has(l.id)))}
           <button type="button" className="btn-secondaire strategie-ajout" onClick={() => ajouterLigne(direction)}>
             {bouton}
           </button>
@@ -1309,6 +1335,10 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         )}
       </section>
 
+      <div className="strategie-recherche" role="search">
+        <BarreRecherche valeur={recherche} onChange={changerRecherche} placeholder="Rechercher une entrée ou une sortie..." icone />
+        {filtre.aucunResultat && <p className="strategie-recherche__vide">Aucune ligne correspondante</p>}
+      </div>
       {section("entree", "Entrées", "+ Ajouter une entrée")}
       {section("sortie", "Sorties", "+ Ajouter une sortie")}
 

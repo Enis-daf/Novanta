@@ -361,6 +361,17 @@ input[type="checkbox"] {
   padding: 4px;
 }
 
+.barre-recherche--icone .barre-recherche__input {
+  padding-left: 32px;
+}
+
+.barre-recherche__loupe {
+  position: absolute;
+  left: 11px;
+  color: var(--couleur-texte-secondaire);
+  pointer-events: none;
+}
+
 .barre-recherche__effacer:hover {
   color: var(--couleur-accent-fonce);
 }
@@ -6731,6 +6742,14 @@ button.passe-cible--lien:focus-visible,
   font-weight: 600;
 }
 
+/* Sélecteurs d'une ligne (étage / nature, type de calcul) : même largeur, même hauteur que le libellé,
+   pour les entrées comme pour les sorties. */
+.strategie-ligne__tete .strategie-ligne__choix {
+  flex: 0 0 13.5rem;
+  width: 13.5rem;
+  min-width: 0;
+}
+
 .strategie-ligne__options,
 .strategie-annees,
 .strategie-saison {
@@ -7027,6 +7046,21 @@ button.passe-cible--lien:focus-visible,
   font-size: 0.78em;
   color: var(--couleur-texte-secondaire);
 }
+.strategie-pnl__hybride {
+  font-size: 0.78em;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__hybride p {
+  margin: 4px 0 0;
+}
+.strategie-pnl__hybride summary {
+  cursor: pointer;
+  margin-top: 2px;
+}
+.strategie-pnl__hybride ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
 .strategie-lien {
   all: unset;
   cursor: pointer;
@@ -7063,6 +7097,24 @@ button.passe-cible--lien:focus-visible,
 .strategie-rubrique__contenu[hidden] {
   display: none;
 }
+/* Recherche dans les Entrées et Sorties : compacte, au-dessus des rubriques (filtre visuel). */
+.strategie-recherche {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: 420px;
+}
+.strategie-recherche .barre-recherche {
+  flex: none;
+}
+.strategie-recherche__vide {
+  margin: 0;
+  font-size: 13px;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-ligne[hidden] {
+  display: none;
+}
 /* « Déplacer vers… » */
 .strategie-deplacement {
   display: flex;
@@ -7074,6 +7126,14 @@ button.passe-cible--lien:focus-visible,
 /* Annuler / Déplacer : même gabarit. .btn-add porte un margin-top global (10 px) qui, dans cette
    ligne flex, étirait Annuler et décalait Déplacer ; graisses alignées ; deux colonnes égales
    (largeur du plus long libellé, « Déplacement… » compris). Couleurs propres à chaque bouton. */
+/* En-tête du Long terme : horizon et export Excel d'audit côte à côte. */
+.strategie-entete__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 .strategie-deplacement__boutons {
   display: grid;
   width: max-content;

@@ -468,7 +468,8 @@ export interface ResultatModele {
   attributions: Map<string, Serie>; // scénario : variations de CA attribuées aux lignes de l'Activité actuelle
   attribuees: Map<string, Serie>; // scénario : part de chacune de ses lignes rattachée à l'Activité actuelle
   horsLigne: Serie; // scénario : CA non attribuable
-  bfr: { depart: number; variations: { date: string; montant: number }[] } | null;
+  // base / taux : exposés pour l'export d'audit (lecture seule, aucun effet sur le calcul).
+  bfr: { depart: number; variations: { date: string; montant: number }[]; base: Serie; taux: number } | null;
   flux: FluxStrategique[]; // trésorerie, jusqu'au 31/12 de l'année de fin
   anomalies: Anomalie[];
 }
@@ -739,11 +740,14 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
 
     if (ligne.decalage === "meme_periode") {
       if (ligne.repartition === "variable") return borner(attribuer(ligne, appliquerTaux(source, taux)));
-      // Lissée : même montant annuel que la variable, à parts égales sur les mois où la base existe
-      // (de son premier à son dernier mois non nul) — jamais avant son démarrage.
+      // Lissée : même montant annuel que la variable, à parts égales sur les mois où la base EXISTE —
+      // de son premier à son dernier mois (bornes de ses lignes : début, fin), jamais avant son
+      // démarrage. Un mois à 0 par saisonnalité reste un mois de la base : il ne réduit pas le nombre
+      // de mois du lissage (arbitrage d'Enis, 2026-12-09, cas « Microsoft serveurs »).
       if (nonNuls.length === 0) return serieVide();
-      const premier = nonNuls[0].date.slice(0, 7);
-      const dernier = nonNuls[nonNuls.length - 1].date.slice(0, 7);
+      const datesBase = source.points.map((p) => p.date.slice(0, 7)).sort();
+      const premier = datesBase[0];
+      const dernier = datesBase[datesBase.length - 1];
       // Total annuel pris sur la série variable elle-même (arrondie mois par mois) : au centime près
       // le même montant que la répartition variable.
       const variable = appliquerTaux(source, taux);
@@ -894,7 +898,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     // BFR initial « constaté » : toujours celui de l'entreprise telle qu'elle est (référence), jamais
     // recalculé sur un CA qui contient déjà les scénarios — sinon leur consommation de BFR disparaîtrait.
     const departReference = consolide && modele.bfr.initial === null ? reference?.bfr?.depart : undefined;
-    bfr = variationsBfr(baseBfr, modele.bfr, departReference);
+    bfr = { ...variationsBfr(baseBfr, modele.bfr, departReference), base: baseBfr, taux: modele.bfr.taux };
   }
 
   const flux: FluxStrategique[] = [];

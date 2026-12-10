@@ -110,6 +110,59 @@ describe("B. répartition lissée", () => {
   });
 });
 
+describe("B bis. lissage : la saisonnalité de la base ne réduit pas le nombre de mois (cas réel)", () => {
+  // Export du 2026-12-09, « Microsoft serveurs » : 8,5 % du CA récurrent France, lissée, même période,
+  // sans dates. La base (récurrent cumulé, saisonnalité 0 / 40 / 0 / 0 / 0 / 0 / 30 / 30 / 0 / 0 / 0 / 0)
+  // n'a aucun montant en janvier ni de septembre à décembre : la ligne n'était lissée que de février
+  // à décembre 2027 (11 mois) et de janvier à août 2031 (8 mois).
+  const POIDS_RECURRENT = [0, 40, 0, 0, 0, 0, 30, 30, 0, 0, 0, 0];
+  const cas = () => {
+    const supply = ligne("entree", { libelle: "CA supply France", dateDebut: "2027-01-01", montantsAnnuels: { "2027": 2_640_000, "2028": 2_904_000, "2029": 3_194_400, "2030": 3_673_560, "2031": 4_224_594 }, ponderations: [9, 2, 6, 5, 6, 9, 11, 1, 18, 6, 13, 14] });
+    const recurrent = calculee("entree", lignes(supply.id), 30, { libelle: "CA récurrent France", decalage: "recurrent", repartition: null, dateDebut: "2027-01-01", montantInitial: 500_000, ponderations: POIDS_RECURRENT });
+    const microsoft = calculee("sortie", lignes(recurrent.id), 8.5, { libelle: "Microsoft serveurs", repartition: "lissee" });
+    return { supply, recurrent, microsoft, r: calcul(modele("activite", { lignes: [supply, recurrent, microsoft] })) };
+  };
+
+  test("douze mois égaux chaque année, montant annuel exact au centime", () => {
+    const { recurrent, microsoft, r } = cas();
+    const s = r.propres.get(microsoft.id)!;
+    for (const annee of [2027, 2028, 2029, 2030, 2031]) {
+      const attendu = Math.round(sommeAnnee(r.propres.get(recurrent.id)!, annee) * 8.5) / 100;
+      const m = mois(s, annee);
+      assert.equal(m.length, 12, `${annee} : 12 mois`);
+      assert.equal(sommeAnnee(s, annee), attendu, `${annee} : montant annuel`);
+      assert.equal(Math.round(m.reduce((a, x) => a + x, 0) * 100) / 100, attendu);
+      assert.ok(Math.max(...m) - Math.min(...m) <= 0.011, `${annee} : parts égales au centime près`);
+    }
+    assert.equal(sommeAnnee(s, 2027), 42_500);
+    assert.equal(mois(s, 2027)[0], 3_541.67);
+  });
+
+  test("variable et lissée : même montant annuel", () => {
+    const { supply, recurrent } = cas();
+    const v = calculee("sortie", lignes(recurrent.id), 8.5);
+    const l = calculee("sortie", lignes(recurrent.id), 8.5, { repartition: "lissee" });
+    const r = calcul(modele("activite", { lignes: [supply, recurrent, v, l] }));
+    for (const a of [2027, 2028, 2029, 2030, 2031]) assert.equal(sommeAnnee(r.propres.get(l.id)!, a), sommeAnnee(r.propres.get(v.id)!, a));
+  });
+
+  test("base saisonnière simple : aucun montant en janvier, lissée quand même sur 12 mois", () => {
+    const ca = ligne("entree", { montantsAnnuels: { "2027": 1_200_000 }, dateDebut: "2027-01-10", ponderations: [0, 50, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50] });
+    const ga = calculee("sortie", lignes(ca.id), 8, { repartition: "lissee" });
+    const r = calcul(modele("activite", { lignes: [ca, ga] }));
+    assert.deepEqual(mois(r.propres.get(ga.id)!, 2027), Array(12).fill(8_000));
+  });
+
+  test("bornes de la base respectées : date de fin en août, lissée de janvier à août", () => {
+    const ca = ligne("entree", { montantsAnnuels: { "2027": 1_200_000 }, dateDebut: "2027-01-10", dateFin: "2027-08-31" });
+    const ga = calculee("sortie", lignes(ca.id), 8, { repartition: "lissee" });
+    const r = calcul(modele("activite", { lignes: [ca, ga] }));
+    const m = mois(r.propres.get(ga.id)!, 2027);
+    assert.equal(m.length, 8);
+    assert.equal(sommeAnnee(r.propres.get(ga.id)!, 2027), sommeAnnee(r.propres.get(ca.id)!, 2027) * 0.08);
+  });
+});
+
 describe("C. sources multiples", () => {
   test("dépense lissée sur deux CA : 8 % de (600 k€ saisonnier + 600 k€ uniforme) = 96 k€, 8 000 € par mois", () => {
     const a = ligne("entree", { libelle: "A", montantsAnnuels: { "2027": 600_000 }, ponderations: SAISON });
