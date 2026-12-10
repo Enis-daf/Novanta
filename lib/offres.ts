@@ -32,6 +32,7 @@ export const CAPACITES = [
   "canViewDPO",
   "canViewActions",
   "canViewProbabilisticForecast",
+  "canViewStrategicScenarios",
 ] as const;
 export type Capacite = (typeof CAPACITES)[number];
 export type Capacites = Record<Capacite, boolean>;
@@ -49,6 +50,9 @@ export type Capacites = Record<Capacite, boolean>;
 //    probabiliste (simulations, fourchettes, risque de passer sous zéro, délais de paiement
 //    appris de l'historique, besoin de financement). Calcul serveur seulement
 //    (app/api/futur/probabiliste), revérifié à chaque appel ; requiert aussi canViewForecast.
+//  - canViewStrategicScenarios : onglet « Stratégique » de Futur — Activité actuelle et scénarios
+//    à 1 / 3 / 5 ans, et leur contribution au cockpit. Hypothèses lues et écrites par
+//    app/api/strategique seulement, offre revérifiée à chaque appel ; requiert aussi canViewForecast.
 const OFFRES_PAR_CAPACITE: Record<Capacite, readonly Offre[]> = {
   canViewReporting: ["essential", "forecast", "steering"],
   canViewForecast: ["forecast", "steering"],
@@ -58,6 +62,7 @@ const OFFRES_PAR_CAPACITE: Record<Capacite, readonly Offre[]> = {
   canViewDPO: ["steering"],
   canViewActions: ["steering"],
   canViewProbabilisticForecast: ["steering"],
+  canViewStrategicScenarios: ["steering"],
 };
 
 export function estOffre(valeur: unknown): valeur is Offre {

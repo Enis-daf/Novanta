@@ -6562,3 +6562,588 @@ button.passe-cible--lien:focus-visible,
   display: inline-flex;
   min-width: 150px;
 }
+
+/* ---------- Futur · Stratégique (scénarios 1 / 3 / 5 ans, offre Pilotage) ---------- */
+
+.strategie {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  color: var(--couleur-texte);
+}
+
+.strategie h3,
+.strategie h4 {
+  margin: 0;
+  font-style: normal;
+}
+
+.strategie h3 {
+  font-size: 18px;
+}
+
+.strategie h4 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.strategie-entete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.strategie-entete > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.strategie-alerte {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.strategie-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: var(--space-4) var(--space-5);
+}
+
+.strategie-kpi__libelle {
+  margin: 0 0 2px;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-kpi__valeur {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.strategie-kpi__valeur--danger {
+  color: var(--couleur-accent-fonce);
+}
+
+.strategie-kpi__sous {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-courbe {
+  margin-top: var(--space-3);
+}
+
+.strategie-bloc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--couleur-bordure);
+}
+
+.strategie-bloc__entete {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.strategie-scenarios {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.strategie-scenario {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+
+.strategie-scenario__coche {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.strategie-scenario__nom {
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  color: var(--couleur-texte);
+  cursor: pointer;
+}
+
+.strategie-scenario__nom:hover {
+  text-decoration: underline;
+}
+
+.strategie-scenario__statut {
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-titre {
+  font: inherit;
+  font-size: 18px;
+  font-weight: 700;
+  padding: 4px 0;
+  border: 0;
+  border-bottom: 1px solid var(--couleur-filet);
+  background: transparent;
+  color: var(--couleur-texte);
+}
+
+.strategie-ligne {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-bottom: 1px dashed var(--couleur-bordure);
+}
+
+.strategie-ligne__tete {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.strategie-ligne__libelle {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.strategie-ligne__options,
+.strategie-annees,
+.strategie-saison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.strategie-champ {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-annees input {
+  width: 110px;
+}
+
+.strategie-saison input {
+  width: 64px;
+}
+
+.strategie-saison__total {
+  margin: 0;
+  font-size: 12px;
+}
+
+.strategie-saison__total--ko {
+  color: var(--couleur-accent-fonce);
+  font-weight: 600;
+}
+
+.strategie-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.strategie-actions .btn-add {
+  margin-top: 0;
+}
+
+.visuellement-masque {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Stratégique — itération 2 : ajout en bas de rubrique, sources, croissance, impact, garde. */
+.strategie-ajout {
+  align-self: flex-start;
+}
+
+.strategie-sources {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+.strategie-sources__liste {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.strategie-sources__case {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.strategie-annees__repere,
+.strategie-annees__calcule {
+  font-size: 12px;
+  color: var(--couleur-texte);
+}
+
+.strategie-annees__repere {
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-annees__calcule {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.strategie-remplacement {
+  max-width: 520px;
+}
+
+.strategie-impact__defilement {
+  overflow-x: auto;
+}
+
+.strategie-impact {
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  min-width: 100%;
+}
+
+.strategie-impact th,
+.strategie-impact td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--couleur-bordure);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.strategie-impact th[scope="row"],
+.strategie-impact thead th:first-child {
+  text-align: left;
+  font-weight: 500;
+}
+
+.strategie-impact thead th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--couleur-texte-secondaire);
+}
+
+.strategie-impact__total th,
+.strategie-impact__total td {
+  font-weight: 700;
+  border-top: 1px solid var(--couleur-texte);
+}
+
+.strategie-garde {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(3, 10, 22, 0.35);
+}
+
+.strategie-garde__boite {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: 440px;
+  padding: var(--space-4);
+  background: var(--couleur-fond);
+  border: 1px solid var(--couleur-bordure);
+}
+
+.strategie-garde__titre {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--couleur-texte);
+}
+
+.strategie-garde__boutons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.strategie-garde__boutons .btn-add {
+  margin-top: 0;
+}
+
+/* Long terme — itération 3 : P&L annuel, vue Évolution, étage « À classer » */
+.strategie-evolution {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+.strategie-pnl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+/* Charte « reporting de direction » (itération 5). Fond blanc : CA, coûts, Hors P&L. */
+.strategie-pnl__table {
+  background: var(--couleur-fond);
+}
+/* Niveau 2 : catégories (étages), repliées par défaut. Présentation neutre. */
+.strategie-pnl__categorie th,
+.strategie-pnl__categorie td {
+  font-weight: 400;
+  color: var(--couleur-texte);
+}
+/* Chiffre d'affaires : fond blanc, libellé et valeurs bien lisibles. */
+.strategie-pnl__ca th,
+.strategie-pnl__ca td {
+  font-weight: 600;
+}
+/* Hors P&L : même charte que les coûts, séparée du P&L par un filet. */
+.strategie-pnl__hors th,
+.strategie-pnl__hors td {
+  border-top: 1px solid var(--couleur-filet);
+}
+.strategie-pnl__chevron {
+  all: unset;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.strategie-pnl__chevron:focus-visible {
+  outline: 2px solid var(--couleur-texte);
+  outline-offset: 2px;
+}
+.strategie-pnl__chevron > span {
+  display: inline-block;
+  width: 0.9em;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__sans-chevron {
+  padding-left: calc(0.9em + 6px);
+}
+/* Niveau 3 : lignes qui composent une catégorie — retrait, plus petit, graisse normale, sobre. */
+.strategie-pnl__detail th,
+.strategie-pnl__detail td {
+  font-size: 0.82em;
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__detail th {
+  padding-left: calc(0.9em + 18px);
+}
+/* Niveaux de marge : fond gris clair sur toute la ligne, libellé et valeurs en gras ; le % du CA
+   partage le bandeau (rattaché à son agrégat). */
+.strategie-pnl__solde th,
+.strategie-pnl__solde td,
+.strategie-pnl__ratio--marge th,
+.strategie-pnl__ratio--marge td {
+  background: var(--couleur-rail);
+}
+.strategie-pnl__solde th,
+.strategie-pnl__solde td {
+  font-weight: 700;
+  color: var(--couleur-texte);
+  border-bottom: none;
+}
+.strategie-pnl__ratio th,
+.strategie-pnl__ratio td {
+  font-size: 0.78em;
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+  padding-top: 0;
+}
+/* EBITDA : aboutissement du tableau — double trait au-dessus et au-dessous (toute la largeur),
+   gras, typographie légèrement renforcée ; taux discret à l'intérieur du cadre. */
+.strategie-pnl__ebitda th,
+.strategie-pnl__ebitda td {
+  font-size: 1.08em;
+  font-weight: 700;
+  color: var(--couleur-texte);
+  border-top: 3px double var(--couleur-texte);
+  border-bottom: none;
+  padding-top: 10px;
+}
+.strategie-pnl__ebitda--seul th,
+.strategie-pnl__ebitda--seul td,
+.strategie-pnl__ratio--ebitda th,
+.strategie-pnl__ratio--ebitda td {
+  border-bottom: 3px double var(--couleur-texte);
+  padding-bottom: 8px;
+}
+/* Informations secondaires : discrètes, jamais au niveau des soldes. */
+.strategie-pnl__secondaire th,
+.strategie-pnl__secondaire td {
+  font-size: 0.8em;
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__marque {
+  margin-left: 2px;
+  font-weight: 400;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__note {
+  margin: 0;
+  font-size: 0.78em;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-lien {
+  all: unset;
+  cursor: pointer;
+  font-size: 0.85em;
+  color: var(--couleur-texte-secondaire);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.strategie-lien:hover {
+  color: var(--couleur-texte);
+}
+.strategie-lien:focus-visible {
+  outline: 2px solid var(--couleur-texte);
+  outline-offset: 2px;
+}
+/* Rubriques Entrées / Sorties repliables (fiche) */
+.strategie-rubrique__titre {
+  margin: 0;
+}
+.strategie-rubrique__titre .strategie-pnl__chevron {
+  white-space: nowrap;
+}
+.strategie-rubrique__compte {
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-rubrique__contenu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.strategie-rubrique__contenu[hidden] {
+  display: none;
+}
+/* « Déplacer vers… » */
+.strategie-deplacement {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--couleur-bordure);
+}
+.strategie-deplacement__lignes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.strategie-deplacement__lignes legend {
+  margin-bottom: 4px;
+  font-size: 0.85em;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-deplacement__raison {
+  color: var(--couleur-texte-secondaire);
+  font-size: 0.9em;
+}
+.strategie-graphiques {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.strategie-etage--a-classer {
+  color: var(--couleur-texte-secondaire);
+  font-style: italic;
+}
+
+/* Long terme — effets d'un scénario sur l'Activité actuelle (fiche scénario) */
+.strategie-effets__nature,
+.strategie-sources__avertissement {
+  color: var(--couleur-texte-secondaire);
+  font-size: 0.85em;
+  font-weight: 400;
+}
+.strategie-effets__induit th,
+.strategie-effets__induit td {
+  color: var(--couleur-texte-secondaire);
+}
+
+/* Long terme — reprise depuis Futur (Activité actuelle) */
+.strategie-ligne__origine {
+  font-size: 0.72em;
+  color: var(--couleur-texte-secondaire);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: help;
+}
+.strategie-futur__bouton {
+  align-self: flex-start;
+  margin-top: var(--space-2);
+}
+.strategie-futur {
+  margin-top: var(--space-2);
+  font-size: 0.9em;
+}
+.strategie-futur__liste {
+  list-style: none;
+  margin: 0 0 var(--space-2);
+  padding: 0;
+}
+.strategie-futur__liste li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+.strategie-futur__actions {
+  display: flex;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+.strategie-futur__detail {
+  color: var(--couleur-texte-secondaire);
+}
