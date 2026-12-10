@@ -57,7 +57,19 @@ export interface LignePnl {
   details?: DetailPnl[]; // catégories : lignes non nulles qui la composent
 }
 
-export type CleHorsPnl = "autres_entrees" | "financement" | "emprunts_versements" | "emprunts_capital" | "emprunts_interets" | "bfr";
+export type CleHorsPnl = "autres_entrees" | "financement" | "emprunts_versements" | "emprunts_capital" | "emprunts_interets" | "bfr" | "financement_constate" | "tva";
+
+/** Libellés (et ordre) des lignes hors P&L. Les deux dernières ne viennent que du P&L hybride (lib/pnlHybride.ts). */
+export const LIBELLES_HORS_PNL: Record<CleHorsPnl, string> = {
+  autres_entrees: "Autres entrées (subventions, apports, cessions…)",
+  financement: "Dépenses classées Financement",
+  emprunts_versements: "Emprunts : versements reçus",
+  emprunts_capital: "Emprunts : remboursement du capital",
+  emprunts_interets: "Emprunts : intérêts",
+  bfr: "Variation du BFR",
+  financement_constate: "Financement et virements (constatés ou prévus dans Futur)",
+  tva: "TVA payée ou remboursée (constatée ou prévue dans Futur)",
+};
 
 export interface LigneHorsPnl {
   cle: CleHorsPnl;
@@ -115,7 +127,7 @@ function pnlParPeriodes(entreprise: ResultatEntreprise, annees: number[]): PnlLo
     a_classer: zeros(annees),
   };
   const details: Record<Categorie, DetailPnl[]> = { ca: [], gross_margin: [], contribution_margin: [], ebitda: [], extra_pnl: [], a_classer: [] };
-  const hors: Record<CleHorsPnl, Record<number, number>> = {
+  const hors: Record<Exclude<CleHorsPnl, "financement_constate" | "tva">, Record<number, number>> = {
     autres_entrees: zeros(annees),
     financement: zeros(annees),
     emprunts_versements: zeros(annees),
@@ -196,16 +208,8 @@ function pnlParPeriodes(entreprise: ResultatEntreprise, annees: number[]): PnlLo
   const aClasser = annees.some((a) => incomplet[a]);
   if (aClasser) lignes.push(categorie("a_classer", `Dépenses ${LIBELLE_A_CLASSER.toLowerCase()}`, "secondaire"));
 
-  const LIBELLES_HORS: Record<CleHorsPnl, string> = {
-    autres_entrees: "Autres entrées (subventions, apports, cessions…)",
-    financement: "Dépenses classées Financement",
-    emprunts_versements: "Emprunts : versements reçus",
-    emprunts_capital: "Emprunts : remboursement du capital",
-    emprunts_interets: "Emprunts : intérêts",
-    bfr: "Variation du BFR",
-  };
-  const horsPnl = (Object.keys(LIBELLES_HORS) as CleHorsPnl[])
-    .map((cle) => ({ cle, libelle: LIBELLES_HORS[cle], valeurs: arrondis(hors[cle]) }))
+  const horsPnl = (Object.keys(hors) as (keyof typeof hors)[])
+    .map((cle) => ({ cle, libelle: LIBELLES_HORS_PNL[cle], valeurs: arrondis(hors[cle]) }))
     .filter((l) => annees.some((a) => l.valeurs[a] !== 0));
 
   return { annees, lignes, horsPnl, aClasser, extraPnl: { valeurs: arrondis(totaux.extra_pnl), details: details.extra_pnl } };

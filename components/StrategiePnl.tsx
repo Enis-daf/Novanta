@@ -13,6 +13,9 @@ import type { LignePnl, PnlLongTerme } from "@/lib/strategiePnl";
 interface Props {
   pnl: PnlLongTerme;
   ecart?: boolean;
+  // Années non entièrement construites à partir du modèle Long terme (P&L continu, lib/pnlHybride.ts).
+  anneesMarquees?: number[];
+  limites?: string[];
 }
 
 function formatPoints(fraction: number): string {
@@ -20,7 +23,7 @@ function formatPoints(fraction: number): string {
   return `${points > 0 ? "+" : ""}${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 }).format(points)} pt`;
 }
 
-export default function StrategiePnl({ pnl, ecart = false }: Props) {
+export default function StrategiePnl({ pnl, ecart = false, anneesMarquees = [], limites = [] }: Props) {
   const { annees } = pnl;
   const [ouvertes, setOuvertes] = useState<Set<string>>(new Set());
   const basculer = (cle: string) =>
@@ -92,6 +95,14 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
     );
   };
 
+  // Nota bene : astérisques (année hybride, soldes incomplets) puis sources et limites, repliés.
+  const notes = [
+    ...(anneesMarquees.some((a) => pnl.annees.includes(a))
+      ? ["* Année intégrant des données constatées et/ou des prévisions opérationnelles. Comparabilité limitée avec les années entièrement modélisées."]
+      : []),
+    ...(pnl.aClasser ? ["* Dépenses sans étage P&L : les soldes marqués peuvent changer une fois classées."] : []),
+    ...(anneesMarquees.some((a) => pnl.annees.includes(a)) ? limites : []),
+  ];
   const horsOuvert = ouvertes.has("__hors");
   return (
     <div className="strategie-pnl">
@@ -103,6 +114,7 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
               {annees.map((a) => (
                 <th key={a} scope="col">
                   {a}
+                  {anneesMarquees.includes(a) && "*"}
                 </th>
               ))}
             </tr>
@@ -132,10 +144,19 @@ export default function StrategiePnl({ pnl, ecart = false }: Props) {
         </table>
       </div>
       <p className="strategie-pnl__note">
-        {pnl.aClasser && "* Dépenses sans étage P&L : les soldes marqués peuvent changer une fois classées. "}
         Hypothèses économiques annuelles, années entières (la frontière des 180 jours ne vaut que pour la trésorerie). Ni emprunts, ni BFR, ni
         amortissements, ni impôts.
       </p>
+      {notes.length > 0 && (
+        <details className="strategie-pnl__hybride">
+          <summary>Nota bene</summary>
+          <ul>
+            {notes.map((l) => (
+              <li key={l}>{l}</li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   );
 }

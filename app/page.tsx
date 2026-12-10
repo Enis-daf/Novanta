@@ -1,5 +1,6 @@
 "use client";
 
+import { donneesFuturPnl } from "@/lib/pnlHybride";
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -618,6 +619,17 @@ export default function Home() {
       remplacements: resoudreRemplacements(liensRapprochement, chargesFixes, facturesFournisseurs, fin).remplacements,
     });
   }, [droitsStrategie?.autorise, facturesClients, facturesFournisseurs, chargesFixes, autresDepenses, financements, rentreesRegulieres, facturesPrevisionnelles, dateDepart, liensRapprochement]);
+
+  // P&L continu du Long terme (lib/pnlHybride.ts) : charges et prévisionnelles de Futur pour les mois
+  // restant à courir de l'année en cours, classées par étage. Restitution seulement : la trésorerie
+  // continue d'utiliser fluxTactiquesStrategie tel quel.
+  const futurPnlStrategie = useMemo(
+    () =>
+      droitsStrategie?.autorise
+        ? donneesFuturPnl({ dateDepart, flux: fluxTactiquesStrategie, facturesFournisseurs, chargesFixes, autresDepenses, facturesPrevisionnelles, correspondance: correspondancePnl })
+        : null,
+    [droitsStrategie?.autorise, dateDepart, fluxTactiquesStrategie, facturesFournisseurs, chargesFixes, autresDepenses, facturesPrevisionnelles, correspondancePnl]
+  );
 
   const resultat = useMemo(
     () =>
@@ -2301,6 +2313,7 @@ export default function Home() {
             fluxTactiques={fluxTactiquesStrategie}
             modeles={modelesStrategiques}
             futur={donneesFuturStrategie}
+            futurPnl={futurPnlStrategie}
             onModelesModifies={() => setVersionStrategie((v) => v + 1)}
           />
         ) : droitsStrategie ? (

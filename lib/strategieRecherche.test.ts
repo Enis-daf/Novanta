@@ -279,7 +279,8 @@ describe("Recherche dans les hypothèses du Long terme", () => {
     assert.deepEqual(await contenu(avec), await contenu(sans));
     // L'export part des modèles enregistrés (vue), jamais de la fiche filtrée.
     const vue = source("components/StrategieVue.tsx");
-    assert.match(vue, /genererExportLongTerme\(\{ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles \}\)/);
+    // P&L continu : le P&L hybride affiché (hybride) est exporté ; jamais l'état de la recherche.
+    assert.match(vue, /genererExportLongTerme\(\{ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles, hybride \}\)/);
     assert.doesNotMatch(vue, /strategieRecherche/);
   });
 });

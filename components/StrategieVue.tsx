@@ -12,6 +12,7 @@ import StrategieFiche from "@/components/StrategieFiche";
 import StrategieHistogramme from "@/components/StrategieHistogramme";
 import StrategiePnl from "@/components/StrategiePnl";
 import { pnlLongTerme } from "@/lib/strategiePnl";
+import { composerPnlHybride, ConstatPasse, DonneesFuturPnl, entreesPnlHybride, ReponsePnlConstate } from "@/lib/pnlHybride";
 import { anneesProjection, CleIndicateur, indicateursAnnuels } from "@/lib/strategieIndicateurs";
 
 const LIBELLES_INDICATEUR: Record<CleIndicateur, string> = { ca: "CA", ebitda: "EBITDA", cash: "Cash en banque" };
@@ -24,13 +25,14 @@ interface StrategieVueProps {
   fluxTactiques: FluxDate[];
   modeles: ModeleStrategique[];
   futur: DonneesFutur;
+  futurPnl?: DonneesFuturPnl | null;
   onModelesModifies: () => void;
 }
 
 // Vue Long terme (offre Pilotage) : trésorerie TOTALE de l'entreprise à 1 / 3 / 5 ans — Futur
 // jusqu'à J+180, puis l'Activité actuelle, plus les scénarios actifs. Pas d'« avec / sans » ici :
 // c'est le rôle de la fiche scénario.
-export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, futur, onModelesModifies }: StrategieVueProps) {
+export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fluxTactiques, modeles, futur, futurPnl = null, onModelesModifies }: StrategieVueProps) {
   const [horizon, setHorizon] = useState<HorizonStrategique>(60);
   const [ouvert, setOuvert] = useState<ModeleStrategique | null>(null);
   const [courbeVisible, setCourbeVisible] = useState(false);
@@ -55,8 +57,28 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
     () => projectionStrategique({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles }),
     [soldeInitial, dateDepart, horizon, fluxTactiques, modeles]
   );
-  // P&L : années de l'horizon, hypothèses économiques (consolidation de l'entreprise, sans frontière).
-  const pnl = useMemo(() => pnlLongTerme(projection.entreprise, anneesProjection(projection)), [projection]);
+  // Constat du Passé (lecture seule) pour l'année en cours du P&L. Indisponible (offre, axe, réseau) :
+  // le P&L reste 100 % Long terme, comme avant.
+  const [constat, setConstat] = useState<ConstatPasse | null>(null);
+  useEffect(() => {
+    setConstat(null);
+    if (!accessToken) return;
+    let annule = false;
+    fetch(`/api/strategique/pnl-constate?dateDepart=${encodeURIComponent(dateDepart)}`, { headers: { Authorization: `Bearer ${accessToken}` } })
+      .then((r) => (r.ok ? (r.json() as Promise<ReponsePnlConstate>) : null))
+      .then((reponse) => {
+        if (!annule && reponse?.disponible) setConstat(reponse.constat);
+      })
+      .catch((e) => console.error("[strategique] constat du Passé illisible", e));
+    return () => {
+      annule = true;
+    };
+  }, [accessToken, dateDepart]);
+  const hybride = useMemo(() => entreesPnlHybride(constat, futurPnl, dateDepart), [constat, futurPnl, dateDepart]);
+
+  // P&L : années de l'horizon. Année en cours : mois clos constatés (Passé) + mois restant à courir
+  // (Futur) ; années suivantes : hypothèses économiques Long terme intégrales (lib/pnlHybride.ts).
+  const pnl = useMemo(() => composerPnlHybride(pnlLongTerme(projection.entreprise, anneesProjection(projection)), hybride), [projection, hybride]);
   // Histogrammes : valeurs LUES sur le P&L (CA, EBITDA) et la projection consolidée (cash).
   const indicateurs = useMemo(() => indicateursAnnuels(projection, pnl), [projection, pnl]);
   const barres = indicateurs.map((i) => ({
@@ -77,7 +99,7 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
     setErreurExport(null);
     try {
       const { genererExportLongTerme, nomFichierExportLongTerme } = await import("@/lib/strategieExport");
-      const blob = await genererExportLongTerme({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles });
+      const blob = await genererExportLongTerme({ soldeInitial, dateDepart, horizonMois: horizon, fluxTactiques, modeles, hybride });
       const url = URL.createObjectURL(blob);
       const lien = document.createElement("a");
       lien.href = url;
@@ -223,7 +245,7 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
                 ))}
             </div>
             {vueEvolution === "pnl" ? (
-              <StrategiePnl pnl={pnl} />
+              <StrategiePnl pnl={pnl} anneesMarquees={hybride ? [hybride.annee] : []} limites={hybride?.limites ?? []} />
             ) : (
               <div className="strategie-graphiques">
                 <div className="selecteur" role="radiogroup" aria-label="Indicateur">

@@ -7046,6 +7046,21 @@ button.passe-cible--lien:focus-visible,
   font-size: 0.78em;
   color: var(--couleur-texte-secondaire);
 }
+.strategie-pnl__hybride {
+  font-size: 0.78em;
+  color: var(--couleur-texte-secondaire);
+}
+.strategie-pnl__hybride p {
+  margin: 4px 0 0;
+}
+.strategie-pnl__hybride summary {
+  cursor: pointer;
+  margin-top: 2px;
+}
+.strategie-pnl__hybride ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
 .strategie-lien {
   all: unset;
   cursor: pointer;

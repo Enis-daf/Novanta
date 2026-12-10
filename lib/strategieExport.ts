@@ -14,6 +14,7 @@ import {
 import { FluxStrategique, LigneStrategique, ModeleStrategique, montantAnnuelLigne, niveauBfrResultat, ResultatModele, Serie } from "./strategieMoteur";
 import { effetsSurActivite, PnlLongTerme, pnlLongTerme, pnlLongTermeMensuel } from "./strategiePnl";
 import { anneesProjection, indicateursAnnuels } from "./strategieIndicateurs";
+import { composerPnlHybride, LIBELLES_SOURCE_MOIS, PnlHybrideEntrees } from "./pnlHybride";
 
 // Export Excel d'AUDIT du Long terme (vue Évolution). Source unique : les résultats du moteur réel —
 // projectionStrategique (trésorerie, frontière J+180), pnlLongTerme / pnlLongTermeMensuel (même
@@ -33,6 +34,8 @@ export interface ParametresExportLongTerme {
   horizonMois: number;
   fluxTactiques: FluxTactique[];
   modeles: ModeleStrategique[];
+  // P&L continu (année en cours : Passé + Futur), exactement celui de la vue ; absent : 100 % Long terme.
+  hybride?: PnlHybrideEntrees | null;
   maintenant?: Date;
 }
 
@@ -69,8 +72,11 @@ const jourMois = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.
 export interface DonneesAudit {
   params: ParametresExportLongTerme;
   projection: ProjectionStrategique; // exactement celle de la vue (mêmes paramètres)
-  pnlAnnuel: PnlLongTerme; // exactement celui de la vue
+  pnlAnnuel: PnlLongTerme; // exactement celui de la vue (P&L continu)
   pnlMensuel: PnlLongTerme; // même calcul, par mois (clés AAAAMM)
+  pnlModeleAnnuel: PnlLongTerme; // hypothèses Long terme seules (sous-jacentes), toutes années
+  pnlModeleMensuel: PnlLongTerme;
+  hybride: PnlHybrideEntrees | null;
   pnlReferenceMensuel: PnlLongTerme; // Activité actuelle sans aucun scénario (effets indirects)
   annees: number[];
   mois: string[]; // mois civils complets des années du P&L
@@ -91,11 +97,17 @@ export function donneesAudit(params: ParametresExportLongTerme): DonneesAudit {
   const finHorizon = projection.mois[projection.mois.length - 1].fin;
   const lignes = new Map<string, { ligne: LigneStrategique; modele: ModeleStrategique }>();
   for (const m of params.modeles) for (const l of m.lignes) lignes.set(l.id, { ligne: l, modele: m });
+  const hybride = params.hybride ?? null;
+  const pnlModeleAnnuel = pnlLongTerme(entreprise, annees);
+  const pnlModeleMensuel = pnlLongTermeMensuel(entreprise, mois);
   return {
     params,
     projection,
-    pnlAnnuel: pnlLongTerme(entreprise, annees),
-    pnlMensuel: pnlLongTermeMensuel(entreprise, mois),
+    pnlAnnuel: composerPnlHybride(pnlModeleAnnuel, hybride),
+    pnlMensuel: composerPnlHybride(pnlModeleMensuel, hybride, true),
+    pnlModeleAnnuel,
+    pnlModeleMensuel,
+    hybride,
     pnlReferenceMensuel: pnlLongTermeMensuel(reference, mois),
     annees,
     mois,
@@ -324,6 +336,8 @@ function libelleEtage(ligne: LigneStrategique): string {
 
 /** Colonnes fixes d'une ligne de détail du P&L (clé « modèle:ligne »). */
 function fixesDetail(cle: string, d: DonneesAudit): string[] {
+  if (cle.startsWith("passe:")) return ["Passé (constaté)", "Transactions bancaires par étage, factures de vente Pennylane, ajustements de gestion", cle];
+  if (cle.startsWith("futur:")) return ["Futur (prévu)", "Flux de la projection de Futur classés par étage ; prévisionnelles à leur date de facturation", cle];
   const id = cle.split(":")[1];
   const r = d.lignes.get(id);
   if (!r) return ["", id];
@@ -344,11 +358,18 @@ function couvertureTresorerie(d: DonneesAudit) {
   };
 }
 
-function feuillePnl(classeur: ExcelJS.Workbook, d: DonneesAudit) {
-  const f = new FeuilleMensuelle(classeur, "P&L mensuel", ["Poste", "Origine", "Calcul", "Identifiant"], d.mois, couvertureTresorerie(d));
+function couverturePnl(d: DonneesAudit) {
+  const tresorerie = couvertureTresorerie(d);
+  return (cle: string) => `P&L : ${d.hybride?.sources[cle] ? LIBELLES_SOURCE_MOIS[d.hybride.sources[cle]] : "Long terme"} · Trésorerie : ${tresorerie(cle)}`;
+}
+
+function feuillePnl(classeur: ExcelJS.Workbook, d: DonneesAudit, modele = false) {
+  const pnlAnnuel = modele ? d.pnlModeleAnnuel : d.pnlAnnuel;
+  const pnlMensuel = modele ? d.pnlModeleMensuel : d.pnlMensuel;
+  const f = new FeuilleMensuelle(classeur, modele ? "P&L modèle Long terme" : "P&L mensuel", ["Poste", "Origine", "Calcul", "Identifiant"], d.mois, modele ? couvertureTresorerie(d) : couverturePnl(d));
   const mensuel = (cle: string) => cleAAAAMM(cle);
-  const ligneMensuelle = (k: string) => d.pnlMensuel.lignes.find((l) => l.cle === k)!;
-  const ligneAnnuelle = (k: string) => d.pnlAnnuel.lignes.find((l) => l.cle === k)!;
+  const ligneMensuelle = (k: string) => pnlMensuel.lignes.find((l) => l.cle === k)!;
+  const ligneAnnuelle = (k: string) => pnlAnnuel.lignes.find((l) => l.cle === k)!;
   const reference = new Map((d.pnlReferenceMensuel.lignes.flatMap((l) => l.details ?? [])).map((x) => [x.cle, x]));
 
   const details = (k: string, niveau = 1) => {
@@ -394,21 +415,32 @@ function feuillePnl(classeur: ExcelJS.Workbook, d: DonneesAudit) {
 
   f.vide();
   f.section("Autres étages (hors EBITDA)");
-  if (d.pnlAnnuel.aClasser) {
+  if (pnlAnnuel.aClasser) {
     details("a_classer");
     total("a_classer", `Dépenses ${LIBELLE_A_CLASSER.toLowerCase()} (non comptées dans les soldes)`, "sous_total");
   }
-  for (const det of d.pnlAnnuel.extraPnl.details) {
-    const dm = d.pnlMensuel.extraPnl.details.find((x) => x.cle === det.cle);
+  for (const det of pnlAnnuel.extraPnl.details) {
+    const dm = pnlMensuel.extraPnl.details.find((x) => x.cle === det.cle);
     f.ligne({ libelle: det.libelle, fixes: fixesDetail(det.cle, d), mois: (c) => dm?.valeurs[mensuel(c)] ?? 0, annee: (an) => det.valeurs[an] ?? 0, niveau: 1 });
   }
-  f.ligne({ libelle: "Extra P&L", mois: (c) => d.pnlMensuel.extraPnl.valeurs[mensuel(c)] ?? 0, annee: (an) => d.pnlAnnuel.extraPnl.valeurs[an] ?? 0, style: "sous_total" });
-  for (const h of d.pnlAnnuel.horsPnl) {
-    const hm = d.pnlMensuel.horsPnl.find((x) => x.cle === h.cle);
+  f.ligne({ libelle: "Extra P&L", mois: (c) => pnlMensuel.extraPnl.valeurs[mensuel(c)] ?? 0, annee: (an) => pnlAnnuel.extraPnl.valeurs[an] ?? 0, style: "sous_total" });
+  for (const h of pnlAnnuel.horsPnl) {
+    const hm = pnlMensuel.horsPnl.find((x) => x.cle === h.cle);
     f.ligne({ libelle: `${h.libelle} (trésorerie, hors P&L)`, mois: (c) => hm?.valeurs[mensuel(c)] ?? 0, annee: (an) => h.valeurs[an] ?? 0, style: "info" });
   }
   f.vide();
-  f.note("Montants économiques (hypothèses annuelles réparties par mois), en euros, tels que saisis : coûts négatifs. Totaux annuels = P&L annuel affiché dans Novanta (années civiles complètes).");
+  if (modele) {
+    f.note("Hypothèses Long terme seules (Activité actuelle et scénarios actifs), toutes années comprises : base sous-jacente du P&L affiché.");
+    f.note(`Montants économiques (hypothèses annuelles réparties par mois), en euros, tels que saisis : coûts négatifs.${d.hybride ? ` Pour ${d.hybride.annee}, le P&L affiché remplace ces hypothèses par le constaté et Futur (onglet « P&L mensuel »).` : ""}`);
+    return;
+  }
+  if (d.hybride) {
+    f.note(`* ${d.hybride.annee} : année intégrant des données constatées et/ou des prévisions opérationnelles. Comparabilité limitée avec les années entièrement modélisées.`);
+    f.note(`Frontière économique : ${jourMois(d.hybride.frontiereEconomique)} (mois clos → Passé, mois restant à courir → Futur, puis Long terme intégral). Frontière de trésorerie : ${jourMois(d.hybride.frontiereTresorerie)} (J+180, inchangée).`);
+    for (const l of d.hybride.limites) f.note(l);
+    f.note("Colonne « Origine » : provenance de chaque montant (Passé, Futur ou modèle Long terme). Hypothèses Long terme sous-jacentes : onglet « P&L modèle Long terme ».");
+  }
+  f.note("Montants économiques, en euros : coûts négatifs. Totaux annuels = P&L annuel affiché dans Novanta (années civiles complètes).");
   f.note("Le P&L ne connaît pas la frontière J+180 : il couvre aussi les mois hors projection de trésorerie (ligne « Couverture »).");
 }
 
@@ -535,7 +567,10 @@ function feuillePont(classeur: ExcelJS.Workbook, d: DonneesAudit) {
     parMois(tousFlux, (x) => x.date, (x) => x.montant, (x) => categorieFlux(x, d.lignes) === cat && (!seulementNonRetenus || !retenus.has(x)));
   const nonRetenus = parMois(tousFlux, (x) => x.date, (x) => x.montant, (x) => !retenus.has(x));
   const futur = parMois(fluxTactiquesRetenus(d), (x) => x.date, (x) => x.montant);
-  const ebitda = d.pnlMensuel.lignes.find((l) => l.cle === "ebitda_solde")!;
+  // Le pont rapproche les FLUX du modèle de son propre EBITDA : P&L modèle (hypothèses), jamais un
+  // ajustement artificiel. L'EBITDA affiché de l'année en cours (constaté + Futur) est comparé à part.
+  const ebitda = d.pnlModeleMensuel.lignes.find((l) => l.cle === "ebitda_solde")!;
+  const ebitdaAffiche = d.pnlMensuel.lignes.find((l) => l.cle === "ebitda_solde")!;
 
   const composantes: number[] = [];
   const initiale = f.ligne({ libelle: "Trésorerie initiale", fixes: ["Moteur : solde de fin du mois précédent"], mois: (c) => dispo(c, () => moisProj.get(c)!.debut), annuel: "debut", style: "stock" });
@@ -544,7 +579,7 @@ function feuillePont(classeur: ExcelJS.Workbook, d: DonneesAudit) {
     composantes.push(n);
     return n;
   };
-  composante("+ EBITDA", "P&L mensuel (hypothèses du mois entier)", (c) => ebitda.valeurs[cleAAAAMM(c)] ?? 0);
+  composante("+ EBITDA", "P&L modèle Long terme (hypothèses du mois entier)", (c) => ebitda.valeurs[cleAAAAMM(c)] ?? 0);
   const categories: [CategorieFlux, string, string][] = [
     ["a_classer", "− Dépenses à classer (hors EBITDA)", "Flux des lignes sans étage"],
     ["bfr", "+/− Variation du BFR", "Flux « Variation du BFR » du moteur"],
@@ -591,7 +626,11 @@ function feuillePont(classeur: ExcelJS.Workbook, d: DonneesAudit) {
   f.ligne({ libelle: "dont flux du P&L remplacés par Futur (non retenus)", fixes: ["Inclus dans l'ajustement du relais"], mois: (c) => dispo(c, () => arrondir(fluxPnlNonRetenus.get(c) ?? 0)), style: "info" });
   f.ligne({ libelle: "Flux de Futur retenus", fixes: ["Fenêtre tactique"], mois: (c) => dispo(c, () => arrondir(futur.get(c) ?? 0)), style: "info" });
   f.ligne({ libelle: "Flux des modèles non retenus (toutes natures)", fixes: ["Fenêtre tactique et avant la date de départ"], mois: (c) => dispo(c, () => arrondir(nonRetenus.get(c) ?? 0)), style: "info" });
-  f.ligne({ libelle: "EBITDA du P&L annuel (année civile complète)", fixes: ["Comparaison : le total annuel ci-dessus ne couvre que les mois projetés"], mois: () => null, annee: (an) => d.pnlAnnuel.lignes.find((l) => l.cle === "ebitda_solde")!.valeurs[an] ?? 0, style: "info" });
+  f.ligne({ libelle: "EBITDA du P&L annuel (année civile complète)", fixes: ["Comparaison : le total annuel ci-dessus ne couvre que les mois projetés"], mois: () => null, annee: (an) => d.pnlModeleAnnuel.lignes.find((l) => l.cle === "ebitda_solde")!.valeurs[an] ?? 0, style: "info" });
+  if (d.hybride) {
+    f.ligne({ libelle: "EBITDA du P&L affiché (constaté + Futur pour l'année en cours)", fixes: ["Frontière économique, distincte de la trésorerie"], mois: (c) => ebitdaAffiche.valeurs[cleAAAAMM(c)] ?? 0, annee: (an) => d.pnlAnnuel.lignes.find((l) => l.cle === "ebitda_solde")!.valeurs[an] ?? 0, style: "info" });
+    f.ligne({ libelle: "Écart P&L affiché − P&L modèle", fixes: ["Non réconcilié : sources différentes (constaté, Futur, hypothèses)"], mois: (c) => arrondir((ebitdaAffiche.valeurs[cleAAAAMM(c)] ?? 0) - (ebitda.valeurs[cleAAAAMM(c)] ?? 0)), annee: (an) => arrondir((d.pnlAnnuel.lignes.find((l) => l.cle === "ebitda_solde")!.valeurs[an] ?? 0) - (d.pnlModeleAnnuel.lignes.find((l) => l.cle === "ebitda_solde")!.valeurs[an] ?? 0)), style: "info" });
+  }
   f.note("Chaque composante est lue sur des flux identifiables du moteur ; aucune ligne d'équilibrage. L'écart résiduel est la différence entre les flux des lignes du P&L et l'EBITDA du P&L, s'il en existe une.");
 }
 
@@ -905,6 +944,7 @@ export function construireClasseurLongTerme(params: ParametresExportLongTerme): 
   // aussi écrites ; un résultat nul n'est pas conservé par ExcelJS).
   classeur.calcProperties.fullCalcOnLoad = true;
   feuillePnl(classeur, d);
+  if (d.hybride) feuillePnl(classeur, d, true);
   feuilleTresorerie(classeur, d);
   feuillePont(classeur, d);
   feuilleBfr(classeur, d);
