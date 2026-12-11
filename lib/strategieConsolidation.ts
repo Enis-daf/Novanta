@@ -321,21 +321,24 @@ export interface ImpactEconomique {
 
 const RUBRIQUES: RubriqueImpact[] = ["caAdditionnel", "autresEntrees", "entreesExistantes", "chargesExistantes", "chargesSpecifiques", "bfr", "financement"];
 
-function rubriqueDe(flux: FluxStrategique, scenarioId: string): RubriqueImpact | null {
+function rubriqueDe(flux: FluxStrategique, scenarioId: string, modifiantes: Set<string>): RubriqueImpact | null {
   const duScenario = flux.modeleId === scenarioId;
   if (flux.nature === "bfr") return "bfr";
   if (flux.nature === "emprunt_versement" || flux.nature === "emprunt_capital" || flux.nature === "emprunt_interets") return duScenario ? "financement" : null;
   if (flux.nature === "entree") return duScenario ? (flux.ca ? "caAdditionnel" : "autresEntrees") : "entreesExistantes";
-  return duScenario ? "chargesSpecifiques" : "chargesExistantes";
+  // Une sortie du scénario qui MODIFIE une dépense de l'Activité actuelle : impact sur une charge existante.
+  return duScenario && !modifiantes.has(flux.origineId) ? "chargesSpecifiques" : "chargesExistantes";
 }
 
 function impactEconomique(avec: ProjectionStrategique, sans: ProjectionStrategique, params: Omit<ParametresProjectionStrategique, "options">, scenarioId: string): ImpactEconomique {
   const fin = avec.mois[avec.mois.length - 1].fin;
   const annees = [...new Set(avec.mois.map((m) => m.cle.slice(0, 4)))];
   const rubriques = Object.fromEntries(RUBRIQUES.map((r) => [r, Object.fromEntries(annees.map((a) => [a, 0]))])) as Record<RubriqueImpact, Record<string, number>>;
+  const scenario = params.modeles.find((m) => m.id === scenarioId);
+  const modifiantes = new Set((scenario?.lignes ?? []).filter((l) => l.direction === "sortie" && l.cible && l.cible !== "aucune").map((l) => l.id));
   const cumuler = (flux: FluxStrategique[], signe: number) => {
     for (const f of flux) {
-      const rubrique = rubriqueDe(f, scenarioId);
+      const rubrique = rubriqueDe(f, scenarioId, modifiantes);
       const annee = f.date.slice(0, 4);
       if (!rubrique || !(annee in rubriques[rubrique])) continue;
       rubriques[rubrique][annee] += signe * f.montant;

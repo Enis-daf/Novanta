@@ -6825,6 +6825,24 @@ button.passe-cible--lien:focus-visible,
   border: 0;
 }
 
+.strategie-sources__groupe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  flex-basis: 100%;
+}
+
+.strategie-sources__titre {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--couleur-texte-secondaire, var(--couleur-texte));
+}
+
 .strategie-sources__case {
   display: inline-flex;
   align-items: center;

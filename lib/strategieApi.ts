@@ -2,7 +2,7 @@ import { estDateValide, parseDateISO } from "./dates";
 import { NOMBRE_MOIS, totalDansTolerance, totalPonderations } from "./saisonnalite";
 import { estGroupeEtage } from "./futurPnl";
 import { aRepartition, cycleDependances, cycleScenarios, cycleSociete, montantsCroissance } from "./strategieMoteur";
-import { estLigneCa } from "./strategieMoteur";
+import { cibleCompatible, estLigneCa, estLigneModifiante } from "./strategieMoteur";
 import type { BfrStrategique, CibleCa, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
 import type { CleOrigine, OrigineFutur } from "./strategieImportFutur";
 
@@ -155,7 +155,7 @@ export function versLigne(row: Row): LigneStrategique | null {
     repartition,
     montantInitial: mode === "calcule" && decalage === "recurrent" ? nombre(row.initial_amount) : null,
     etage: direction === "sortie" && estGroupeEtage(row.pnl_stage) ? row.pnl_stage : null,
-    cible: direction === "entree" && row.nature !== "other" && mode !== "ponctuel" ? versCible(row.target) : null,
+    cible: (direction === "sortie" || row.nature !== "other") && mode !== "ponctuel" ? versCible(row.target) : null,
     origine: versOrigine(row.origin),
   };
 }
@@ -232,7 +232,7 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
         spread: l.mode === "calcule" && l.repartition ? REPARTITIONS_BASE[l.repartition] : null,
         initial_amount: l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial ?? 0 : null,
         pnl_stage: l.direction === "sortie" ? l.etage : null,
-        target: modele.type === "scenario" && estLigneCa(l) && l.mode !== "ponctuel" ? versCibleBase(l.cible ?? null) : null,
+        target: modele.type === "scenario" && estLigneModifiante(l) && l.mode !== "ponctuel" ? versCibleBase(l.cible ?? null) : null,
         origin: l.origine ? { kind: TYPES_ORIGINE_BASE[l.origine.type], id: l.origine.id, fingerprint: l.origine.empreinte } : null,
         position,
       };
@@ -313,10 +313,11 @@ function validerOrigine(brute: unknown): { valeur: OrigineFutur | null } | strin
 }
 
 /**
- * « Modifier un CA existant » : la cible désigne des lignes de CA de l'Activité actuelle. En % (ligne
- * calculée), la base EST la cible : sources alignées, immédiat, variable. En euros (montants
- * annuels), profil « cible » = répartition du CA concerné, sans poids propres. Jamais sur une autre
- * nature de ligne : la cible est alors ignorée.
+ * « Modifier un CA existant » / « Modifier une dépense existante » : la cible désigne des lignes de
+ * l'Activité actuelle de même nature (CA ↔ CA, dépense ↔ dépense ; CA total : CA seulement). En %
+ * (ligne calculée), la base EST la cible : sources alignées, immédiat, variable. En euros (montants
+ * annuels), profil « cible » = répartition de la ligne concernée, sans poids propres. Dépense : l'étage
+ * P&L est celui des dépenses modifiées (jamais ressaisi). Autre entrée : la cible est ignorée.
  */
 function validerCible(
   brute: unknown,
@@ -325,21 +326,31 @@ function validerCible(
   m: ModeleStrategique,
   activite: ModeleStrategique | null
 ): { valeur: CibleCa | "aucune" | null } | string {
-  if (m.type !== "scenario" || !estLigneCa(ligne) || brute === null || brute === undefined) return { valeur: null };
+  if (m.type !== "scenario" || !estLigneModifiante(ligne) || brute === null || brute === undefined) return { valeur: null };
   if (brute === "aucune") return { valeur: ligne.mode === "ponctuel" ? null : "aucune" };
-  if (typeof brute !== "object") return `${nom} : CA concerné invalide.`;
+  const depense = ligne.direction === "sortie";
+  const concerne = depense ? "dépense concernée" : "CA concerné";
+  if (typeof brute !== "object") return `${nom} : ${concerne} invalide.`;
   const c = brute as CibleCa;
-  if (c.type !== "lignes" && c.type !== "ca_total") return `${nom} : CA concerné invalide.`;
+  if (c.type !== "lignes" && !(c.type === "ca_total" && !depense)) return `${nom} : ${concerne} invalide.`;
   if (c.profil !== "cible" && c.profil !== "propre") return `${nom} : répartition invalide.`;
-  if (ligne.mode === "ponctuel") return `${nom} : une modification de CA se saisit en euros (montants annuels) ou en %.`;
+  if (ligne.mode === "ponctuel") return `${nom} : une modification se saisit en euros (montants annuels) ou en %.`;
   if (!activite) return `${nom} : renseignez d'abord l'Activité actuelle.`;
   const ids = c.type === "lignes" ? (Array.isArray(c.ids) ? c.ids : null) : [];
-  if (!ids || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) return `${nom} : CA concerné invalide.`;
-  if (c.type === "lignes" && ids.length === 0) return `${nom} : choisissez le CA concerné.`;
+  if (!ids || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) return `${nom} : ${concerne} invalide.`;
+  if (c.type === "lignes" && ids.length === 0) return `${nom} : choisissez la ${depense ? "dépense" : "ligne de CA"} concernée.`;
+  const visees: LigneStrategique[] = [];
   for (const id of ids) {
     const l = activite.lignes.find((x) => x.id === id);
-    if (!l) return `${nom} : un CA concerné de l'Activité actuelle est introuvable.`;
-    if (!estLigneCa(l)) return `${nom} : seules des lignes de chiffre d'affaires peuvent être modifiées.`;
+    if (!l) return `${nom} : ${depense ? "une dépense concernée" : "un CA concerné"} de l'Activité actuelle est introuvable.`;
+    if (!cibleCompatible(ligne, l)) return depense ? `${nom} : seules des dépenses peuvent être modifiées par une sortie.` : `${nom} : seules des lignes de chiffre d'affaires peuvent être modifiées.`;
+    visees.push(l);
+  }
+  if (depense) {
+    // Étage de la dépense modifiée, repris d'office : une hausse de frais RH dégrade leur étage.
+    const etages = new Set(visees.map((l) => l.etage));
+    if (etages.size > 1) return `${nom} : les dépenses modifiées doivent appartenir au même étage P&L.`;
+    ligne.etage = visees[0]?.etage ?? null;
   }
   const valeur: CibleCa = { type: c.type, ids: [...ids], profil: ligne.mode === "calcule" ? "cible" : c.profil };
   if (ligne.mode === "calcule") {
