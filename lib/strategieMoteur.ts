@@ -353,6 +353,20 @@ export function estLigneCa(ligne: LigneStrategique): boolean {
   return ligne.direction === "entree" && ligne.nature !== "autre";
 }
 
+/**
+ * Ligne de scénario qui peut MODIFIER une ligne existante de l'Activité actuelle : une ligne de CA
+ * (modifie un CA) ou une dépense (modifie une dépense). Même mécanisme : rattachement de la variation
+ * à la ligne visée, propagation à ses dépendances dans la passe consolidée.
+ */
+export function estLigneModifiante(ligne: LigneStrategique): boolean {
+  return estLigneCa(ligne) || ligne.direction === "sortie";
+}
+
+/** Une ligne de l'Activité actuelle peut-elle être la cible de cette ligne de scénario ? (CA ↔ CA, dépense ↔ dépense) */
+export function cibleCompatible(ligne: LigneStrategique, visee: LigneStrategique): boolean {
+  return ligne.direction === "sortie" ? visee.direction === "sortie" : estLigneCa(visee);
+}
+
 /** La ligne a-t-elle une répartition mensuelle propre (montants annuels répartis par mois) ? */
 export function aRepartition(ligne: LigneStrategique): boolean {
   return ligne.mode === "annuel" || (ligne.mode === "calcule" && ligne.decalage !== "meme_periode" && ligne.repartition === null);
@@ -626,8 +640,9 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
   };
   const ciblesValides = (ligne: LigneStrategique, cible: CibleCa): string[] => {
     const ids = lignesCiblees(cible, reference!.modele.lignes);
-    const valides = ids.filter((id) => reference!.propres.has(id) && reference!.modele.lignes.some((l) => l.id === id && estLigneCa(l)));
-    if (valides.length !== ids.length || (cible.type === "lignes" && ids.length === 0)) signaler(ligne.id, `${libelleDe(ligne)} : un CA concerné de l'Activité actuelle est introuvable.`);
+    const valides = ids.filter((id) => reference!.propres.has(id) && reference!.modele.lignes.some((l) => l.id === id && cibleCompatible(ligne, l)));
+    if (valides.length !== ids.length || (cible.type === "lignes" && ids.length === 0))
+      signaler(ligne.id, `${libelleDe(ligne)} : ${ligne.direction === "sortie" ? "une dépense concernée" : "un CA concerné"} de l'Activité actuelle est introuvable.`);
     return valides;
   };
   const attribuer = (ligne: LigneStrategique, resultat: Serie): Serie => {
@@ -664,7 +679,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
         const bases = ids.map((id) => ({ id, points: baseAnnee(id, annee, true) }));
         const total = bases.reduce((a, b) => a + b.points.reduce((x, p) => x + p.montant, 0), 0);
         if (Math.abs(total) < 0.005) {
-          signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, le CA concerné est nul — la variation ne peut pas suivre sa répartition. Choisissez une répartition uniforme ou personnalisée.`);
+          signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, ${ligne.direction === "sortie" ? "la dépense concernée est nulle" : "le CA concerné est nul"} — la variation ne peut pas suivre sa répartition. Choisissez une répartition uniforme ou personnalisée.`);
           continue;
         }
         const taux = (montant / total) * 100;
@@ -700,7 +715,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
         const parts = ids.map((id) => ({ id, base: baseAnnee(id, annee, false).reduce((x, p) => x + p.montant, 0) }));
         const total = parts.reduce((a, p) => a + p.base, 0);
         if (ids.length > 1 && Math.abs(total) < 0.005) {
-          if (pointsAnnee.some((p) => p.montant !== 0)) signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, les CA concernés sont nuls — impossible de répartir la variation entre eux. Choisissez un seul CA concerné.`);
+          if (pointsAnnee.some((p) => p.montant !== 0)) signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, ${ligne.direction === "sortie" ? "les dépenses concernées sont nulles" : "les CA concernés sont nuls"} — impossible de répartir la variation entre elles. Choisissez une seule ligne concernée.`);
           continue;
         }
         const series = parts.map((p) => ({ id: p.id, points: [] as PointSerie[], part: ids.length === 1 ? 1 : p.base / total }));
@@ -800,7 +815,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
       return { annuel: new Map([[date.getFullYear(), ligne.montant]]), points: [{ date: ligne.dateDebut, montant: ligne.montant, cumul: 1 }] };
     }
     if (ligne.mode === "annuel") {
-      if (modele.type === "scenario" && ligne.cible && ligne.cible !== "aucune" && estLigneCa(ligne)) {
+      if (modele.type === "scenario" && ligne.cible && ligne.cible !== "aucune" && estLigneModifiante(ligne)) {
         if (!reference) {
           signaler(ligne.id, `${libelleDe(ligne)} : l'Activité actuelle n'est pas renseignée.`);
           return serieVide();

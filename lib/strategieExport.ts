@@ -321,7 +321,7 @@ const LIBELLES_DECALAGE: Record<string, string> = { meme_periode: "même périod
 function descriptionCalcul(ligne: LigneStrategique, modele: ModeleStrategique, d: DonneesAudit): string {
   if (ligne.cible && ligne.cible !== "aucune") {
     const c = ligne.cible;
-    return `Modifie ${c.type === "ca_total" ? "le CA total de référence" : c.ids.map((id) => nomReference(id, d, modele.id)).join(" ; ")} (${c.profil === "cible" ? "profil du CA modifié" : "profil propre"})`;
+    return `Modifie ${c.type === "ca_total" ? "le CA total de référence" : c.ids.map((id) => nomReference(id, d, modele.id)).join(" ; ")} (${c.profil === "cible" ? (ligne.direction === "sortie" ? "profil de la dépense modifiée" : "profil du CA modifié") : "profil propre"})`;
   }
   if (ligne.mode === "ponctuel") return "Ponctuelle";
   if (ligne.mode === "annuel") return ligne.modeMontants === "croissance" ? "Montants annuels (croissance %)" : "Montants annuels";

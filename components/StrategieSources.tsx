@@ -33,6 +33,14 @@ export function formeDe(selection: SelectionSources | null): FormeSelection {
   return selection.ids.length > 1 ? "plusieurs" : "une";
 }
 
+/** Candidates regroupées par sens (Entrées puis Sorties), ordre de saisie conservé dans chaque groupe. */
+function groupes(lignes: LigneStrategique[]): { cle: string; titre: string; lignes: LigneStrategique[] }[] {
+  return [
+    { cle: "entree", titre: "Entrées", lignes: lignes.filter((l) => l.direction === "entree") },
+    { cle: "sortie", titre: "Sorties", lignes: lignes.filter((l) => l.direction === "sortie") },
+  ].filter((g) => g.lignes.length > 0);
+}
+
 export default function StrategieSources({ id, selection, forme, onForme, onChange, lignesModele, lignesActivite, estActivite, externes }: Props) {
   const perimetre = selection?.perimetre ?? "modele";
   const candidates = perimetre === "activite" ? lignesActivite ?? [] : lignesModele;
@@ -67,8 +75,8 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
               onChange({ type: forme === "ca_total" ? "ca_total" : "lignes", ids: [], perimetre: e.target.value as SelectionSources["perimetre"], inclureScenarios: false });
             }}
           >
-            <option value="modele">Ce scénario</option>
-            <option value="activite">Activité actuelle</option>
+            <option value="activite">Situation de base</option>
+            <option value="modele">Scénario actuel</option>
           </select>
         </label>
       )}
@@ -91,10 +99,14 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
           <span>Ligne de base</span>
           <select value={ids[0] ?? ""} onChange={(e) => onChange(courante({ type: "lignes", ids: e.target.value ? [e.target.value] : [] }))}>
             <option value="">Choisir une ligne</option>
-            {candidates.map((l) => (
-              <option key={l.id} value={l.id}>
-                {libelle(l)}
-              </option>
+            {groupes(candidates).map((g) => (
+              <optgroup key={g.cle} label={g.titre}>
+                {g.lignes.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {libelle(l)}
+                  </option>
+                ))}
+              </optgroup>
             ))}
             {ailleurs.map((l) => (
               <option key={l.id} value={l.id}>
@@ -109,15 +121,20 @@ export default function StrategieSources({ id, selection, forme, onForme, onChan
         <fieldset className="strategie-sources__liste">
           <legend className="visuellement-masque">Lignes de base</legend>
           {candidates.length === 0 && ailleurs.length === 0 && <p className="fiabilite-note">Aucune ligne disponible.</p>}
-          {candidates.map((l) => (
-            <label key={l.id} className="strategie-sources__case">
-              <input
-                type="checkbox"
-                checked={ids.includes(l.id)}
-                onChange={(e) => onChange(courante({ type: "lignes", ids: e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id) }))}
-              />
-              {libelle(l)}
-            </label>
+          {groupes(candidates).map((g) => (
+            <div key={g.cle} className="strategie-sources__groupe">
+              <p className="strategie-sources__titre">{g.titre}</p>
+              {g.lignes.map((l) => (
+                <label key={l.id} className="strategie-sources__case">
+                  <input
+                    type="checkbox"
+                    checked={ids.includes(l.id)}
+                    onChange={(e) => onChange(courante({ type: "lignes", ids: e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id) }))}
+                  />
+                  {libelle(l)}
+                </label>
+              ))}
+            </div>
           ))}
           {ailleurs.map((l) => (
             <label key={l.id} className="strategie-sources__case">
