@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  BesoinsDonnees,
   Chantier,
   CLE_PERSONNALISE,
   DonneesPasse,
@@ -16,7 +17,7 @@ import {
 } from "./actionChantier";
 import { IssueSuppression, issueSuppression } from "./actionSuppression";
 import { ajustementsDepuisStocks } from "./pastAdjustments";
-import { chargerSituationsValidees } from "./pastBfrRepository";
+import { chargerFacturesBfr, chargerSituationsValidees } from "./pastBfrRepository";
 import { indexerMappings } from "./pastCategoryMapping";
 import { Periode, resoudreAxeAnalytique } from "./pastTransactions";
 import {
@@ -260,15 +261,16 @@ export interface DonneesPasseChargees {
 /**
  * Les entrées du P&L du module Passé, exactement celles que lit l'onglet Général : transactions
  * de la fenêtre, axe analytique retenu, correspondance P&L, ajustements de gestion (saisis et
- * variations de stock) ; plus le début de l'historique et, si demandé, les situations BFR validées.
+ * variations de stock) ; plus le début de l'historique et, si demandé, les situations BFR validées
+ * et les factures de l'onglet BFR (délais clients / fournisseurs).
  */
 export async function chargerDonneesPasse(
   supabase: SupabaseClient,
   organizationId: string,
   fenetre: Periode | null,
-  avecBfr: boolean
+  besoins: BesoinsDonnees
 ): Promise<DonneesPasseChargees> {
-  const [transactions, axes, axeConfigure, mappings, stocks, ajustements, premiereOperation, situations] = await Promise.all([
+  const [transactions, axes, axeConfigure, mappings, stocks, ajustements, premiereOperation, situations, factures] = await Promise.all([
     fenetre ? chargerPastTransactions(supabase, organizationId, fenetre) : Promise.resolve([]),
     chargerAxesAnalytiques(supabase, organizationId),
     chargerAxeConfigure(supabase, organizationId),
@@ -276,7 +278,8 @@ export async function chargerDonneesPasse(
     chargerStocks(supabase, organizationId),
     chargerAjustementsGestion(supabase, organizationId),
     chargerPremiereOperation(supabase, organizationId),
-    avecBfr ? chargerSituationsValidees(supabase, organizationId) : Promise.resolve([]),
+    besoins.bfr ? chargerSituationsValidees(supabase, organizationId) : Promise.resolve([]),
+    besoins.factures ? chargerFacturesBfr(supabase, organizationId).then((f) => f.factures) : Promise.resolve(undefined),
   ]);
   const axe = resoudreAxeAnalytique(axes, axeConfigure);
   return {
@@ -286,7 +289,8 @@ export async function chargerDonneesPasse(
       mappings: indexerMappings(mappings),
       ajustements: [...ajustements, ...ajustementsDepuisStocks(stocks)],
       premiereOperation,
-      situationsBfr: situations.map((s) => ({ date: s.date, bfr: s.bfr })),
+      situationsBfr: situations.map((s) => ({ date: s.date, bfr: s.bfr, creances: s.creances, dettes: s.dettes })),
+      ...(factures ? { factures } : {}),
     },
     axeAConfigurer: axe.etat === "a_configurer",
   };

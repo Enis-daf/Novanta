@@ -11,6 +11,8 @@ import { MappingCategorie } from "./pastCategoryMapping";
 import { BaseMontants, calculerPnlEnBase, IndicateurEconomique, PnlEnBase } from "./pastHtEstime";
 import { libelleMois, moisDeLaPeriode } from "./pastDetail";
 import { PastTransactionStockee, Periode } from "./pastTransactions";
+import type { FactureBfr } from "./pastBfr";
+import { delaisDeLaCohorte, SEUIL_REPRESENTATIF } from "./pastBfrDelais";
 
 /**
  * Module "Action" : LE chantier de rentabilité prioritaire. Passé → Action → Futur. Fonctions
@@ -40,7 +42,8 @@ export type FamilleKpi = "performance" | "bfr" | "custom";
 // situation : un point de situation mensuel (BFR), jamais cumulé ;
 // manuel : la valeur saisie pour le mois (indicateur personnalisé).
 export type NatureSerie = "cumulatif" | "taux" | "situation" | "manuel";
-export type Unite = "eur" | "pct";
+// jours : un délai de paiement (onglet BFR), en jours calendaires.
+export type Unite = "eur" | "pct" | "jours";
 
 export const TYPES_PERIODE: { cle: TypePeriode; libelle: string; mois: number }[] = [
   { cle: "month", libelle: "Mois", mois: 1 },
@@ -61,29 +64,56 @@ export const CLE_PERSONNALISE = "custom";
 
 export type CleKpiAuto =
   | "encaissements"
+  | "couts_directs"
   | "marge_brute"
   | "taux_marge_brute"
+  | "autres_couts_variables"
   | "marge_contributive"
   | "taux_marge_contributive"
+  | "couts_structure"
+  | "poids_couts_structure"
   | "ebitda"
   | "taux_ebitda"
   | "cash_flow_operationnel"
-  | "bfr";
+  | "bfr"
+  | "creances_clients"
+  | "dettes_fournisseurs"
+  | "delai_clients"
+  | "delai_fournisseurs";
+
+// Indicateurs d'une situation de fin de mois (BFR validé) : jamais additionnés, jamais moyennés en
+// silence. Les autres se mesurent sur une période (P&L du module Passé, délais des factures).
+export type CleKpiSituation = "bfr" | "creances_clients" | "dettes_fournisseurs";
+export type CleKpiPeriodique = Exclude<CleKpiAuto, CleKpiSituation>;
+export type CleKpiDelai = "delai_clients" | "delai_fournisseurs";
 
 export interface DefinitionKpi {
   cle: CleKpiAuto;
   libelle: string;
   famille: Exclude<FamilleKpi, "custom">;
   nature: Exclude<NatureSerie, "manuel">;
+  // Sens par défaut. sensAuChoix : aucun sens n'est bon en soi (une dette fournisseurs qui monte
+  // finance le BFR mais peut signaler un retard de paiement) — l'utilisateur le choisit au lancement.
   sens: Sens;
+  sensAuChoix?: boolean;
   unite: Unite;
   // Lecture des montants : HT estimé (lecture par défaut du module Passé, celle des objectifs) ou
-  // TTC (le cash flow est toujours lu en TTC dans Novanta). Sans objet pour le BFR (HT, factures).
+  // TTC (le cash flow est toujours lu en TTC dans Novanta). HT pour le BFR et les délais (factures).
   base: BaseMontants;
+  // Où Novanta calcule l'indicateur (affiché dans Décision et Suivi).
+  origine: string;
   description: string;
 }
 
-// Seuls les indicateurs que Novanta calcule déjà. Aucun n'est ajouté ici sans source réelle.
+const ORIGINE_PNL = "Passé › P&L";
+const ORIGINE_BFR = "Passé › BFR";
+
+/**
+ * LE catalogue des indicateurs de Novanta lus par Action — Décision (éléments justificatifs) et
+ * Suivi (indicateurs du chantier) partagent cette seule définition : libellé, unité, nature, sens,
+ * calcul (mesurerSurPeriode / situation validée). Seuls les indicateurs que Novanta calcule déjà ;
+ * aucun n'est ajouté ici sans source réelle. L'ordre est celui du P&L, puis du BFR.
+ */
 export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
   encaissements: {
     cle: "encaissements",
@@ -93,7 +123,19 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "eur",
     base: "ht",
+    origine: ORIGINE_PNL,
     description: "Encaissements clients cumulés sur la période.",
+  },
+  couts_directs: {
+    cle: "couts_directs",
+    libelle: "Coûts directs",
+    famille: "performance",
+    nature: "cumulatif",
+    sens: "down",
+    unite: "eur",
+    base: "ht",
+    origine: ORIGINE_PNL,
+    description: "Coûts directs (COGS), en montant positif, cumulés sur la période.",
   },
   marge_brute: {
     cle: "marge_brute",
@@ -103,6 +145,7 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "eur",
     base: "ht",
+    origine: ORIGINE_PNL,
     description: "Encaissements moins coûts directs, cumulés sur la période.",
   },
   taux_marge_brute: {
@@ -113,7 +156,19 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "pct",
     base: "ht",
+    origine: ORIGINE_PNL,
     description: "Marge brute rapportée aux encaissements, depuis le début de la période.",
+  },
+  autres_couts_variables: {
+    cle: "autres_couts_variables",
+    libelle: "Autres coûts variables",
+    famille: "performance",
+    nature: "cumulatif",
+    sens: "down",
+    unite: "eur",
+    base: "ht",
+    origine: ORIGINE_PNL,
+    description: "Autres coûts variables, en montant positif, cumulés sur la période.",
   },
   marge_contributive: {
     cle: "marge_contributive",
@@ -123,6 +178,7 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "eur",
     base: "ht",
+    origine: ORIGINE_PNL,
     description: "Marge brute moins autres coûts variables, cumulée sur la période.",
   },
   taux_marge_contributive: {
@@ -133,7 +189,30 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "pct",
     base: "ht",
+    origine: ORIGINE_PNL,
     description: "Marge contributive rapportée aux encaissements, depuis le début de la période.",
+  },
+  couts_structure: {
+    cle: "couts_structure",
+    libelle: "Coûts de structure",
+    famille: "performance",
+    nature: "cumulatif",
+    sens: "down",
+    unite: "eur",
+    base: "ht",
+    origine: ORIGINE_PNL,
+    description: "Coûts de structure (charges fixes), en montant positif, cumulés sur la période.",
+  },
+  poids_couts_structure: {
+    cle: "poids_couts_structure",
+    libelle: "Poids des coûts de structure",
+    famille: "performance",
+    nature: "taux",
+    sens: "down",
+    unite: "pct",
+    base: "ht",
+    origine: ORIGINE_PNL,
+    description: "Coûts de structure rapportés aux encaissements, depuis le début de la période.",
   },
   ebitda: {
     cle: "ebitda",
@@ -143,6 +222,7 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "eur",
     base: "ht",
+    origine: ORIGINE_PNL,
     description: "Marge contributive moins coûts de structure, cumulée sur la période.",
   },
   taux_ebitda: {
@@ -153,6 +233,7 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "pct",
     base: "ht",
+    origine: ORIGINE_PNL,
     description: "EBITDA rapporté aux encaissements, depuis le début de la période.",
   },
   cash_flow_operationnel: {
@@ -163,6 +244,7 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "up",
     unite: "eur",
     base: "ttc",
+    origine: ORIGINE_PNL,
     description: "Trésorerie générée par l'activité (hors financement), cumulée sur la période.",
   },
   bfr: {
@@ -173,7 +255,54 @@ export const CATALOGUE_KPI: Record<CleKpiAuto, DefinitionKpi> = {
     sens: "down",
     unite: "eur",
     base: "ht",
+    origine: ORIGINE_BFR,
     description: "Situation BFR validée en fin de mois (créances + stocks − dettes fournisseurs, HT).",
+  },
+  creances_clients: {
+    cle: "creances_clients",
+    libelle: "Créances clients HT",
+    famille: "bfr",
+    nature: "situation",
+    sens: "down",
+    unite: "eur",
+    base: "ht",
+    origine: ORIGINE_BFR,
+    description: "Créances clients de la situation BFR validée en fin de mois.",
+  },
+  dettes_fournisseurs: {
+    cle: "dettes_fournisseurs",
+    libelle: "Dettes fournisseurs HT",
+    famille: "bfr",
+    nature: "situation",
+    sens: "up",
+    sensAuChoix: true,
+    unite: "eur",
+    base: "ht",
+    origine: ORIGINE_BFR,
+    description: "Dettes fournisseurs de la situation BFR validée en fin de mois.",
+  },
+  delai_clients: {
+    cle: "delai_clients",
+    libelle: "Délai clients",
+    famille: "bfr",
+    nature: "taux",
+    sens: "down",
+    unite: "jours",
+    base: "ht",
+    origine: ORIGINE_BFR,
+    description: "Délai réel de paiement des factures clients émises sur la période, pondéré par leur montant HT.",
+  },
+  delai_fournisseurs: {
+    cle: "delai_fournisseurs",
+    libelle: "Délai fournisseurs",
+    famille: "bfr",
+    nature: "taux",
+    sens: "up",
+    sensAuChoix: true,
+    unite: "jours",
+    base: "ht",
+    origine: ORIGINE_BFR,
+    description: "Délai réel de paiement des factures fournisseurs émises sur la période, pondéré par leur montant HT.",
   },
 };
 
@@ -183,12 +312,31 @@ export function estCleKpiAuto(valeur: unknown): valeur is CleKpiAuto {
   return typeof valeur === "string" && valeur in CATALOGUE_KPI;
 }
 
+export function estCleSituation(cle: CleKpiAuto): cle is CleKpiSituation {
+  return CATALOGUE_KPI[cle].nature === "situation";
+}
+
+export function estCleDelai(cle: CleKpiAuto): cle is CleKpiDelai {
+  return cle === "delai_clients" || cle === "delai_fournisseurs";
+}
+
+/** Données du module Passé à lire pour ces indicateurs : situations BFR validées, factures (délais). */
+export interface BesoinsDonnees {
+  bfr: boolean;
+  factures: boolean;
+}
+
+export function besoinsDonnees(cles: readonly string[]): BesoinsDonnees {
+  return {
+    bfr: cles.some((c) => estCleKpiAuto(c) && estCleSituation(c)),
+    factures: cles.some((c) => estCleKpiAuto(c) && estCleDelai(c)),
+  };
+}
+
 /** Indicateurs prévus mais que Novanta ne sait pas encore calculer : affichés, jamais simulés. */
 export const KPI_NON_DISPONIBLES: { libelle: string; famille: Exclude<FamilleKpi, "custom">; raison: string }[] = [
   { libelle: "Résultat net", famille: "performance", raison: "Le P&L de Novanta s'arrête à l'EBITDA : ni amortissements, ni impôts." },
   { libelle: "Marge nette", famille: "performance", raison: "Nécessite le résultat net, pas encore calculé." },
-  { libelle: "DSO", famille: "bfr", raison: "Délai clients pas encore calculé par l'onglet BFR." },
-  { libelle: "DPO", famille: "bfr", raison: "Délai fournisseurs pas encore calculé par l'onglet BFR." },
 ];
 
 export const LIBELLES_FAMILLE: Record<FamilleKpi, string> = {
@@ -277,10 +425,15 @@ export function erreurChantierActif(chantierActif: Pick<Chantier, "statut"> | nu
  * d'amélioration depuis la référence (ou l'égaler : objectif de maintien). Un objectif cumulé
  * est un montant à atteindre sur la période : il doit être strictement positif.
  */
-export function erreurCible(cible: number | null, sens: Sens, reference: number | null, nature: NatureSerie): string | null {
+export function erreurCible(cible: number | null, sens: Sens, reference: number | null, nature: NatureSerie, unite: Unite | "libre" = "pct"): string | null {
   if (cible === null || !Number.isFinite(cible)) return "Saisissez l'objectif à atteindre.";
-  if (nature === "cumulatif" && cible <= 0) return "Un objectif cumulé est un montant à atteindre sur la période : il doit être positif.";
-  if (nature === "taux" && (cible < -100 || cible > 100)) return "Un taux s'exprime entre -100 % et 100 %.";
+  if (nature === "cumulatif" && cible <= 0) {
+    return sens === "down"
+      ? "Un plafond cumulé est un montant maximal sur la période : il doit être positif."
+      : "Un objectif cumulé est un montant à atteindre sur la période : il doit être positif.";
+  }
+  if (unite === "jours" && cible < 0) return "Un délai s'exprime en jours positifs.";
+  if (nature === "taux" && unite === "pct" && (cible < -100 || cible > 100)) return "Un taux s'exprime entre -100 % et 100 %.";
   if (reference !== null && nature !== "cumulatif") {
     if (sens === "up" && cible < reference) return "Plus haut = mieux : l'objectif ne peut pas être inférieur à la référence.";
     if (sens === "down" && cible > reference) return "Plus bas = mieux : l'objectif ne peut pas être supérieur à la référence.";
@@ -292,6 +445,9 @@ export function erreurCible(cible: number | null, sens: Sens, reference: number 
 
 export type Atteinte =
   | { etat: "sans_valeur" }
+  // Cumul « plus bas = mieux » (un coût) : la cible est un PLAFOND sur la période, pas un chemin
+  // depuis zéro. consommation = réalisé / plafond (0,62 = 62 % du plafond consommé).
+  | { etat: "plafond"; consommation: number; jauge: number; depasse: boolean }
   | { etat: "sans_reference" }
   // Cible égale au point de départ : il n'y a pas de chemin à parcourir, seulement un niveau à tenir.
   | { etat: "maintien"; atteint: boolean }
@@ -313,8 +469,13 @@ export type Atteinte =
  * Les deux formules sont la même une fois le sens appliqué. Valeurs négatives comprises : seul
  * l'écart compte, jamais le signe des valeurs elles-mêmes.
  */
-export function calculerAtteinte(depart: number | null, cible: number, realise: number | null, sens: Sens): Atteinte {
+export function calculerAtteinte(depart: number | null, cible: number, realise: number | null, sens: Sens, plafond = false): Atteinte {
   if (realise === null || !Number.isFinite(realise)) return { etat: "sans_valeur" };
+  if (plafond) {
+    if (!(cible > 0)) return { etat: "sans_reference" };
+    const consommation = realise / cible;
+    return { etat: "plafond", consommation, jauge: Math.min(1, Math.max(0, consommation)), depasse: realise > cible };
+  }
   if (depart === null || !Number.isFinite(depart)) return { etat: "sans_reference" };
   const signe = sens === "up" ? 1 : -1;
   const chemin = (cible - depart) * signe;
@@ -450,15 +611,33 @@ export interface DonneesPasse {
   ajustements: AjustementGestion[];
   // Date de la toute première transaction de l'organisation (null : aucune).
   premiereOperation: string | null;
-  // Situations BFR validées : fin de mois -> BFR HT.
-  situationsBfr: { date: string; bfr: number }[];
+  // Situations BFR validées : fin de mois -> BFR HT et ses composantes (créances, dettes).
+  situationsBfr: SituationBfrLue[];
+  // Factures Pennylane de l'onglet BFR (délais clients / fournisseurs). undefined : non chargées.
+  factures?: FactureBfr[];
+}
+
+export interface SituationBfrLue {
+  date: string;
+  bfr: number;
+  // Absentes d'une ancienne lecture : jamais remplacées par zéro.
+  creances?: number;
+  dettes?: number;
+}
+
+/** Valeur d'un indicateur de situation dans une situation validée (null : composante absente). */
+export function valeurDeSituation(cle: CleKpiSituation, s: SituationBfrLue): number | null {
+  if (cle === "bfr") return s.bfr;
+  const v = cle === "creances_clients" ? s.creances : s.dettes;
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
 function transactionsDe(transactions: PastTransactionStockee[], periode: Periode): PastTransactionStockee[] {
   return transactions.filter((t) => t.transactionDate >= periode.debut && t.transactionDate <= periode.fin);
 }
 
-function pnlSur(donnees: DonneesPasse, periode: Periode, base: BaseMontants): PnlEnBase {
+/** P&L du module Passé sur une période (aussi lu par le dossier de décision, lib/actionDecision.ts). */
+export function pnlSur(donnees: DonneesPasse, periode: Periode, base: BaseMontants): PnlEnBase {
   return calculerPnlEnBase(
     transactionsDe(donnees.transactions, periode),
     donnees.axeId,
@@ -470,6 +649,10 @@ function pnlSur(donnees: DonneesPasse, periode: Periode, base: BaseMontants): Pn
 
 const INDICATEUR_DU_KPI: Partial<Record<CleKpiAuto, IndicateurEconomique>> = {
   encaissements: "ca",
+  couts_directs: "margeBrute",
+  autres_couts_variables: "margeContributive",
+  couts_structure: "ebitda",
+  poids_couts_structure: "ebitda",
   marge_brute: "margeBrute",
   taux_marge_brute: "margeBrute",
   marge_contributive: "margeContributive",
@@ -484,13 +667,19 @@ export interface Mesure {
   raison: string | null;
   // Avertissements sur une valeur présente mais incomplète (TVA, catégories non rattachées).
   avertissements: string[];
+  // Nature d'une valeur absente (Décision l'affiche telle quelle ; jamais devinée).
+  cause?: CauseMesure;
 }
 
+export type CauseMesure = "aucune_donnee" | "donnees_manquantes" | "denominateur_nul" | "erreur";
+
 /**
- * Valeur d'un indicateur P&L sur une période, lue dans le P&L du module Passé. Un taux est le
- * ratio du P&L (montants agrégés), exprimé en points de % ; jamais une somme de taux.
+ * Valeur d'un indicateur sur une période. P&L : lu dans le P&L du module Passé ; un taux est le
+ * ratio du P&L (montants agrégés), exprimé en points de % ; jamais une somme de taux. Délais : la
+ * cohorte des factures émises sur la période, exactement comme l'onglet BFR (delaisDeLaCohorte).
  */
-export function mesurerSurPeriode(cle: Exclude<CleKpiAuto, "bfr">, donnees: DonneesPasse, periode: Periode): Mesure {
+export function mesurerSurPeriode(cle: CleKpiPeriodique, donnees: DonneesPasse, periode: Periode, aujourdhui: string = periode.fin): Mesure {
+  if (estCleDelai(cle)) return mesurerDelai(cle, donnees, periode, aujourdhui);
   const definition = CATALOGUE_KPI[cle];
   const pnl = pnlSur(donnees, periode, definition.base);
   const avertissements: string[] = [];
@@ -504,11 +693,22 @@ export function mesurerSurPeriode(cle: Exclude<CleKpiAuto, "bfr">, donnees: Donn
   }
   const ratio = (r: number | null): Mesure =>
     r === null
-      ? { valeur: null, raison: "Encaissements nuls : taux non calculable.", avertissements }
+      ? { valeur: null, raison: "Encaissements nuls : taux non calculable.", avertissements, cause: "denominateur_nul" }
       : { valeur: r * 100, raison: null, avertissements };
   switch (cle) {
     case "encaissements":
       return { valeur: pnl.ca, raison: null, avertissements };
+    // Les coûts sont négatifs dans le P&L : ils se lisent ici en montant positif.
+    case "couts_directs":
+      return { valeur: -pnl.coutsDirects, raison: null, avertissements };
+    case "autres_couts_variables":
+      return { valeur: -pnl.coutsCommerciaux, raison: null, avertissements };
+    case "couts_structure":
+      return { valeur: -pnl.coutsStructure, raison: null, avertissements };
+    case "poids_couts_structure":
+      return pnl.ca === 0
+        ? { valeur: null, raison: "Encaissements nuls : poids non calculable.", avertissements, cause: "denominateur_nul" }
+        : { valeur: (-pnl.coutsStructure / pnl.ca) * 100, raison: null, avertissements };
     case "marge_brute":
       return { valeur: pnl.margeBrute, raison: null, avertissements };
     case "marge_contributive":
@@ -524,6 +724,31 @@ export function mesurerSurPeriode(cle: Exclude<CleKpiAuto, "bfr">, donnees: Donn
     case "taux_ebitda":
       return ratio(pnl.ratios.ebitda);
   }
+}
+
+/** Délai clients / fournisseurs d'une période : cohorte des factures émises, onglet BFR. */
+function mesurerDelai(cle: CleKpiDelai, donnees: DonneesPasse, periode: Periode, aujourdhui: string): Mesure {
+  if (!donnees.factures) return { valeur: null, raison: "Factures de l'onglet BFR non lues : délai non calculable.", avertissements: [], cause: "erreur" };
+  const cote = cle === "delai_clients" ? "client" : "fournisseur";
+  if (donnees.factures.length === 0) {
+    return { valeur: null, raison: "Aucune facture synchronisée depuis Pennylane (Passé › BFR).", avertissements: [], cause: "aucune_donnee" };
+  }
+  const c = delaisDeLaCohorte(donnees.factures, cote, periode, aujourdhui);
+  const avertissements: string[] = [];
+  const pl = (n: number, mot: string) => `${n} ${mot}${n > 1 ? "s" : ""}`;
+  if (c.exclues.length > 0) avertissements.push(`${pl(c.exclues.length, "facture")} sans délai établi, exclue${c.exclues.length > 1 ? "s" : ""} de la moyenne.`);
+  if (c.ouvertes.length > 0) avertissements.push(`${pl(c.ouvertes.length, "facture")} encore ouverte${c.ouvertes.length > 1 ? "s" : ""} : délai provisoire.`);
+  if (c.delaiMoyen !== null && !c.representatif) avertissements.push(`Moins de ${SEUIL_REPRESENTATIF} factures réglées : moyenne peu représentative.`);
+  if (c.delaiMoyen === null) {
+    const emises = c.reglees.length + c.ouvertes.length + c.exclues.length;
+    return {
+      valeur: null,
+      raison: emises === 0 ? `Aucune facture ${cote} émise sur la période.` : `Aucune facture ${cote} émise sur la période n'est encore réglée : délai non calculable.`,
+      avertissements,
+      cause: emises === 0 ? "aucune_donnee" : "donnees_manquantes",
+    };
+  }
+  return { valeur: c.delaiMoyen, raison: null, avertissements };
 }
 
 /** Mois couverts par l'historique : à partir du mois de la première transaction connue. */
@@ -566,7 +791,7 @@ export function proposerReference(
   donnees: DonneesPasse,
   aujourdhui: string
 ): ReferenceProposee {
-  if (cle === "bfr") return referenceBfr(periode, donnees);
+  if (estCleSituation(cle)) return referenceSituation(cle, periode, donnees);
 
   const n = nombreMoisDuType(type);
   const candidates: { origine: "equivalent" | "previous"; periode: Periode; libelle: (p: Periode) => string }[] = [
@@ -587,7 +812,7 @@ export function proposerReference(
   for (const candidate of candidates) {
     if (candidate.periode.fin >= aujourdhui) continue;
     if (!historiqueCouvre(donnees, candidate.periode)) continue;
-    const mesure = mesurerSurPeriode(cle, donnees, candidate.periode);
+    const mesure = mesurerSurPeriode(cle, donnees, candidate.periode, aujourdhui);
     if (mesure.valeur === null) {
       raisonEchec = mesure.raison;
       continue;
@@ -605,7 +830,7 @@ export function proposerReference(
   const disponibles = moisCompletsDisponiblesAvant(donnees, periode.debut, aujourdhui).slice(-n);
   if (disponibles.length > 0) {
     const plage: Periode = { debut: `${disponibles[0]}-01`, fin: finDeMois(disponibles[disponibles.length - 1]) };
-    const mesure = mesurerSurPeriode(cle, donnees, plage);
+    const mesure = mesurerSurPeriode(cle, donnees, plage, aujourdhui);
     const k = disponibles.length;
     const nomPlage = libellePlageMois(disponibles[0], disponibles[k - 1]);
     if (mesure.valeur !== null) {
@@ -643,15 +868,17 @@ const LIBELLE_PERIODE_PRECEDENTE: Record<TypePeriode, string> = {
   year: "Année précédente",
 };
 
-function referenceBfr(periode: Periode, donnees: DonneesPasse): ReferenceProposee {
+function referenceSituation(cle: CleKpiSituation, periode: Periode, donnees: DonneesPasse): ReferenceProposee {
   const finMoisPrecedent = finDeMois(moisDe(decalerMois(premierDuMois(periode.debut), -1)));
-  const anterieures = donnees.situationsBfr.filter((s) => s.date <= finMoisPrecedent).sort((a, b) => (a.date < b.date ? -1 : 1));
+  const anterieures = donnees.situationsBfr
+    .filter((s) => s.date <= finMoisPrecedent && valeurDeSituation(cle, s) !== null)
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
   const retenue = anterieures[anterieures.length - 1];
   if (!retenue) {
     return { ...SANS_REFERENCE, avertissements: [], raison: "Aucune situation BFR validée avant le début du chantier." };
   }
   return {
-    valeur: retenue.bfr,
+    valeur: valeurDeSituation(cle, retenue) as number,
     libelle: `Situation validée au ${formatJourLong(retenue.date)}`,
     origine: "situation",
     periode: { debut: retenue.date, fin: retenue.date },
@@ -755,13 +982,19 @@ export function suivreKpi(
 
     if (nature === "situation") {
       const situation = donnees.situationsBfr.find((s) => s.date === finDeMois(mois));
-      if (situation) return { mois, statut, valeur: situation.bfr, raison: null, avertissements: [] };
+      const valeur = situation ? valeurDeSituation(kpi.cle as CleKpiSituation, situation) : null;
+      if (valeur !== null) return { mois, statut, valeur, raison: null, avertissements: [] };
       return vide(statut === "en_cours" ? "Situation de fin de mois pas encore validable." : "Situation BFR non validée pour ce mois.");
     }
 
-    if (premierMoisCouvert === null || mois < premierMoisCouvert) return vide("Aucune transaction synchronisée pour ce mois.");
     const finPoint = [finDeMois(mois), periode.fin, aujourdhui].sort()[0];
-    const mesure = mesurerSurPeriode(kpi.cle as Exclude<CleKpiAuto, "bfr">, donnees, { debut: periode.debut, fin: finPoint });
+    if (estCleDelai(kpi.cle as CleKpiAuto)) {
+      // Délais : la cohorte des factures émises depuis le début du chantier (pas les transactions).
+      const mesure = mesurerSurPeriode(kpi.cle as CleKpiDelai, donnees, { debut: periode.debut, fin: finPoint }, aujourdhui);
+      return { mois, statut, valeur: mesure.valeur, raison: mesure.raison, avertissements: mesure.avertissements };
+    }
+    if (premierMoisCouvert === null || mois < premierMoisCouvert) return vide("Aucune transaction synchronisée pour ce mois.");
+    const mesure = mesurerSurPeriode(kpi.cle as CleKpiPeriodique, donnees, { debut: periode.debut, fin: finPoint }, aujourdhui);
     const avertissements = [...mesure.avertissements];
     if (premierMoisCouvert > moisDe(periode.debut)) avertissements.push("Historique incomplet en début de chantier.");
     return { mois, statut, valeur: mesure.valeur, raison: mesure.raison, avertissements };
@@ -774,7 +1007,7 @@ export function suivreKpi(
         valeur: dernier.valeur as number,
         mois: dernier.mois,
         source: nature === "manuel" ? "manuel" : dernier.statut === "en_cours" ? "en_cours" : "clos",
-        derniereOperation: nature === "cumulatif" || nature === "taux" ? derniereOperationDuMois(donnees, dernier.mois, periode) : null,
+        derniereOperation: (nature === "cumulatif" || nature === "taux") && !estCleDelai(kpi.cle as CleKpiAuto) ? derniereOperationDuMois(donnees, dernier.mois, periode) : null,
       }
     : null;
 
@@ -791,7 +1024,7 @@ export function suivreKpi(
         ? "Aucune valeur saisie pour le moment."
         : nature === "situation"
           ? "Aucune situation BFR validée sur la période : validez-la dans Passé › BFR."
-          : donnees.premiereOperation === null
+          : donnees.premiereOperation === null && !estCleDelai(kpi.cle as CleKpiAuto)
             ? "Aucune transaction synchronisée : connectez Pennylane ou importez un relevé dans Passé."
             : (raison ?? "Données insuffisantes.")
     );
@@ -815,7 +1048,8 @@ export function suivreKpi(
     unite: kpi.cle === CLE_PERSONNALISE ? "libre" : CATALOGUE_KPI[kpi.cle].unite,
     points,
     actuelle,
-    atteinte: calculerAtteinte(departDuChemin(nature, kpi.reference.valeur), kpi.cible, actuelle?.valeur ?? null, kpi.sens),
+    // Un cumul « plus bas = mieux » (un coût) se lit contre un plafond, jamais comme un chemin.
+    atteinte: calculerAtteinte(departDuChemin(nature, kpi.reference.valeur), kpi.cible, actuelle?.valeur ?? null, kpi.sens, nature === "cumulatif" && kpi.sens === "down"),
     etat,
     messages,
   };
@@ -845,8 +1079,11 @@ const espacesInsecables = (texte: string) => texte.replace(/ (k€|%)/g, " $1")
 export function formatValeurKpi(valeur: number, unite: Unite | "libre", uniteLibre: string | null = null): string {
   if (unite === "eur") return espacesInsecables(formatKiloEuros(valeur, Math.abs(valeur) < 10_000 ? 1 : 0));
   if (unite === "pct") return espacesInsecables(`${formatPct.format(valeur)} %`);
+  if (unite === "jours") return `${formatJours.format(valeur)}\u00a0j`;
   return `${formatNombre.format(valeur)}${uniteLibre ? ` ${uniteLibre}` : ""}`;
 }
+
+const formatJours = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
 
 /** Écart signé : « +12,0 pts », « −12 jours », « +25,3 k€ ». */
 export function formatEcartKpi(ecart: number, unite: Unite | "libre", uniteLibre: string | null = null): string {
@@ -883,6 +1120,9 @@ export function libelleAtteinte(atteinte: Atteinte, etat: EtatDonnees): { texte:
     }
     case "maintien":
       return { texte: atteinte.atteint ? "Objectif de maintien : tenu" : "Objectif de maintien : pas tenu", recul: !atteinte.atteint };
+    case "plafond":
+      if (atteinte.depasse) return { texte: `Plafond dépassé de ${Math.max(1, Math.round((atteinte.consommation - 1) * 100))}\u00a0%`, recul: true };
+      return { texte: `${Math.floor(atteinte.consommation * 100 + 1e-9)}\u00a0% du plafond consommé`, recul: false };
     case "sans_reference":
       return { texte: "Atteinte non calculable : aucune référence", recul: false };
     case "sans_valeur":
@@ -947,7 +1187,8 @@ export function libelleEcartReference(ecart: number, unite: Unite | "libre", uni
 /** Lecture des montants d'un indicateur, affichée sur sa carte. */
 export function mentionDuKpi(cle: KpiChantier["cle"]): string {
   if (cle === CLE_PERSONNALISE) return "Saisie manuelle";
-  if (cle === "bfr") return "HT · situations validées";
+  if (estCleSituation(cle)) return "HT · situations validées";
+  if (estCleDelai(cle)) return "Factures réglées · pondéré HT";
   return CATALOGUE_KPI[cle].base === "ttc" ? MENTION_TTC : MENTION_HT_ESTIME;
 }
 

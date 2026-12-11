@@ -96,9 +96,11 @@ export default function ActionKpiCarte({ carte, figee = false, saisie }: ActionK
 function Jauge({ suivi }: { suivi: SuiviKpi }) {
   const { atteinte } = suivi;
   // La jauge se remplit au plus à 100 % : un dépassement se lit dans le texte, pas dans la jauge.
-  const remplissage = atteinte.etat === "calcule" ? atteinte.jauge : atteinte.etat === "maintien" && atteinte.atteint ? 1 : 0;
+  // Plafond (coût cumulé) : la jauge dit la part du plafond consommée, pas une progression.
+  const remplissage =
+    atteinte.etat === "calcule" || atteinte.etat === "plafond" ? atteinte.jauge : atteinte.etat === "maintien" && atteinte.atteint ? 1 : 0;
   const { texte, recul } = libelleAtteinte(atteinte, suivi.etat);
-  const mesurable = atteinte.etat === "calcule" || atteinte.etat === "maintien";
+  const mesurable = atteinte.etat === "calcule" || atteinte.etat === "maintien" || atteinte.etat === "plafond";
   return (
     <div className="action-jauge">
       <div
@@ -130,6 +132,11 @@ function libelleEvolution(suivi: SuiviKpi, format: (v: number) => string, libell
   if (nature === "cumulatif") {
     // Un cumul repart de zéro : on dit ce qu'il reste à faire, pas un écart à une période entière.
     const reste = kpi.cible - actuelle.valeur;
+    if (kpi.sens === "down") {
+      // Coût cumulé : la cible est un plafond à ne pas dépasser.
+      if (format(Math.abs(reste)) === format(0)) return "Plafond atteint";
+      return reste > 0 ? `${format(reste)} de marge sous le plafond` : `${format(-reste)} au-delà du plafond`;
+    }
     if (format(Math.abs(reste)) === format(0)) return "Montant visé atteint";
     return reste > 0 ? `Reste ${format(reste)} à réaliser d'ici la fin du chantier` : `${format(-reste)} au-delà du montant visé`;
   }
