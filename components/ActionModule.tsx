@@ -87,6 +87,7 @@ export default function ActionModule({
         <ActionChantier
           key={organizationId}
           organizationId={organizationId}
+          droits={droits}
           preparation={preparation}
           apresLancement={apresLancement}
           creationDemandee={creationDemandee}

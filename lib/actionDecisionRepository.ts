@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { DossierDecision, DonneesFuturDecision, lireDossier, lirePhotographieDecision, PhotographieDecision } from "./actionDecision";
+import { BesoinsDonnees } from "./actionChantier";
 import { ChantierCharge, ChantierCloture, chargerChantierActif, chargerChantiersClotures, chargerDonneesPasse, DonneesPasseChargees } from "./actionRepository";
 import { ConfigExercice } from "./fiscalPeriods";
 import { Periode } from "./pastTransactions";
@@ -245,7 +246,7 @@ export interface DepotDecision {
   chargerChantierActif(): Promise<ChantierCharge | null>;
   chargerChantiersClotures(): Promise<ChantierCloture[]>;
   // Entrées du P&L du module Passé (celles du Suivi), sur une fenêtre ; situations BFR si demandé.
-  chargerPasse(fenetre: Periode, avecBfr: boolean): Promise<DonneesPasseChargees>;
+  chargerPasse(fenetre: Periode, besoins: BesoinsDonnees): Promise<DonneesPasseChargees>;
   chargerDecisions(): Promise<LigneDecision[]>;
   creerBrouillon(initiativeId: string | null, dossier: DossierDecision, revisesId: string | null): Promise<string>;
   enregistrerBrouillon(id: string, dossier: DossierDecision): Promise<void>;
@@ -259,7 +260,7 @@ export function depotDecisionSupabase(supabase: SupabaseClient, organizationId: 
     chargerExercice: () => chargerExercice(supabase, organizationId),
     chargerChantierActif: () => chargerChantierActif(supabase, organizationId),
     chargerChantiersClotures: () => chargerChantiersClotures(supabase, organizationId),
-    chargerPasse: (fenetre, avecBfr) => chargerDonneesPasse(supabase, organizationId, fenetre, avecBfr),
+    chargerPasse: (fenetre, besoins) => chargerDonneesPasse(supabase, organizationId, fenetre, besoins),
     chargerDecisions: () => chargerDecisions(supabase, organizationId),
     creerBrouillon: (initiativeId, dossier, revisesId) => creerBrouillon(supabase, organizationId, initiativeId, dossier, revisesId),
     enregistrerBrouillon: (id, dossier) => enregistrerBrouillon(supabase, organizationId, id, dossier),

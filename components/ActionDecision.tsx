@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  besoinsDuDossier,
   ChantierSource,
   CLES_LIGNES_PNL,
   Comparaison,
@@ -17,8 +18,22 @@ import {
   DroitsDecision,
   ElementDossier,
   erreurValidation,
-  evaluerCritere,
+  evaluationFigee,
+  EvaluationElement,
+  evaluerElement,
+  formatDecompte,
   formatEvolution,
+  formatTauxPct,
+  historiquePossible,
+  indicateurAutorise,
+  LIBELLES_CAUSE,
+  libellePortee,
+  lignesDecompte,
+  porteeDuCritere,
+  PorteeCritere,
+  PORTEES,
+  reevaluationNecessaire,
+  signatureEvaluation,
   formatNombreUnite,
   formatValeurLecture,
   libelleCritere,
@@ -37,7 +52,6 @@ import {
   PROJECTIONS,
   CleProjection,
   ReponseCritere,
-  ResultatCritere,
   seuilPossible,
   SerieLecture,
   SourceElement,
@@ -46,9 +60,11 @@ import {
   StatutEvaluation,
   statutSuggere,
   TexteDecision,
+  texteCause,
   uniteDuSeuil,
 } from "@/lib/actionDecision";
-import { formatJourLong, libellePeriode, suivreKpi, TYPES_PERIODE, TypePeriode } from "@/lib/actionChantier";
+import { GraphiqueHistorique } from "@/components/DecisionGraphique";
+import { besoinsDonnees, CATALOGUE_KPI, CleKpiSituation, formatJourLong, libellePeriode, suivreKpi, TYPES_PERIODE, TypePeriode } from "@/lib/actionChantier";
 import type { ChantierCharge, ChantierCloture, DonneesPasseChargees } from "@/lib/actionRepository";
 import type { DepotDecision, LigneDecision } from "@/lib/actionDecisionRepository";
 import { estTableDecisionsAbsente } from "@/lib/actionDecisionRepository";
@@ -259,7 +275,7 @@ function DossierVide({ chantier, demarrer }: { chantier: string | null; demarrer
             setEnCours(false);
           }}
         >
-          {enCours ? "Création…" : "Constituer le dossier de décision"}
+          {enCours ? "Création…" : "Prendre une décision"}
         </button>
       </div>
     </div>
@@ -272,7 +288,7 @@ type EtatPasse =
   | { etat: "inutile" }
   | { etat: "chargement" }
   | { etat: "erreur"; message: string }
-  | { etat: "pret"; debut: string; avecBfr: boolean; actualisation: number; resultat: DonneesPasseChargees };
+  | { etat: "pret"; debut: string; avecBfr: boolean; avecFactures: boolean; actualisation: number; resultat: DonneesPasseChargees };
 type EtatFutur = { etat: "inutile" } | { etat: "chargement" } | { etat: "erreur"; message: string } | { etat: "pret"; resultat: Awaited<ReturnType<DepotDecision["chargerProjection"]>> };
 type EtatSauvegarde = "enregistre" | "en_attente" | "enregistrement" | "echec";
 
@@ -349,7 +365,10 @@ function DossierEnPreparation({
   const avecChantierActif = chantierActif !== null && elements.some((e) => e.source.type === "action_chantier" && e.source.initiativeId === chantierActif.chantier.id);
   const debutChantier = avecChantierActif && chantierActif!.chantier.periode.debut <= aujourdhui ? chantierActif!.chantier.periode.debut : null;
   const debutRequis = [debutPnl, debutChantier].filter((d): d is string => d !== null).sort()[0] ?? null;
-  const avecBfr = elements.some((e) => e.source.type === "passe_bfr") || (avecChantierActif && chantierActif!.chantier.kpis.some((k) => k.cle === "bfr"));
+  const besoinsElements = besoinsDuDossier(elements);
+  const besoinsChantier = avecChantierActif ? besoinsDonnees(chantierActif!.chantier.kpis.map((k) => k.cle)) : { bfr: false, factures: false };
+  const avecBfr = besoinsElements.bfr || besoinsChantier.bfr;
+  const avecFactures = besoinsElements.factures || besoinsChantier.factures;
   const besoinPasse = debutRequis !== null || avecBfr;
   const besoinFutur = elements.some((e) => e.source.type === "futur_projection");
   // Fenêtre déjà lue suffisante (même actualisation, période couverte, BFR lu) ? Sinon : relecture.
@@ -362,16 +381,17 @@ function DossierEnPreparation({
       courant.etat === "pret" &&
       courant.actualisation === actualisation &&
       (debutRequis === null || courant.debut <= debutRequis) &&
-      (!avecBfr || courant.avecBfr);
+      (!avecBfr || courant.avecBfr) &&
+      (!avecFactures || courant.avecFactures);
     if (couvre) return;
     let annule = false;
     const debut = debutRequis ?? aujourdhui;
     setPasse({ etat: "chargement" });
     depot
-      .chargerPasse({ debut, fin: aujourdhui }, avecBfr)
+      .chargerPasse({ debut, fin: aujourdhui }, { bfr: avecBfr, factures: avecFactures })
       .then((resultat) => {
         if (annule) return;
-        setPasse({ etat: "pret", debut, avecBfr, actualisation, resultat });
+        setPasse({ etat: "pret", debut, avecBfr, avecFactures, actualisation, resultat });
         setLuesLe(new Date().toISOString());
       })
       .catch((error) => {
@@ -382,7 +402,7 @@ function DossierEnPreparation({
     return () => {
       annule = true;
     };
-  }, [besoinPasse, debutRequis, avecBfr, actualisation, aujourdhui, depot]);
+  }, [besoinPasse, debutRequis, avecBfr, avecFactures, actualisation, aujourdhui, depot]);
 
   useEffect(() => {
     if (!besoinFutur) return;
@@ -550,7 +570,16 @@ function DossierEnPreparation({
       <Recapitulatif
         lignes={elements.map((e) => {
           const lecture = lectures.get(e.id)!;
-          return { id: e.id, lecture, critere: e.critere, resultat: evaluerCritere(e.critere, e.reponse, lecture), statut: e.statut, commentaire: e.commentaire };
+          const evaluation = evaluerElement(e.critere, e.reponse, lecture);
+          return {
+            id: e.id,
+            lecture,
+            critere: e.critere,
+            evaluation,
+            statut: e.statut,
+            commentaire: e.commentaire,
+            aRevoir: reevaluationNecessaire(e, signatureEvaluation(evaluation, lecture)),
+          };
         })}
       />
 
@@ -662,7 +691,9 @@ function CarteElement({
   onDeplacer: (sens: -1 | 1) => void;
   onRetirer: () => void;
 }) {
-  const resultat = evaluerCritere(element.critere, element.reponse, lecture);
+  // Recalculé à chaque modification (période, critère, seuil, données) : jamais un résultat périmé.
+  const evaluation = evaluerElement(element.critere, element.reponse, lecture);
+  const signature = signatureEvaluation(evaluation, lecture);
   return (
     <li className="decision-element">
       <div className="decision-element__entete">
@@ -686,9 +717,9 @@ function CarteElement({
       <div className="decision-element__corps">
         <div className="decision-element__donnees">
           <ReglagesSource source={element.source} exercice={exercice} aujourdhui={aujourdhui} onChange={(source) => onChange({ source })} />
-          <LectureAffichee lecture={lecture} />
+          <LectureAffichee lecture={lecture} evaluation={evaluation} />
         </div>
-        <Evaluation element={element} lecture={lecture} resultat={resultat} onChange={onChange} />
+        <Evaluation element={element} lecture={lecture} evaluation={evaluation} signature={signature} onChange={onChange} />
       </div>
     </li>
   );
@@ -776,7 +807,7 @@ function ReglagesSource({
 }
 
 /** Ce que l'élément indique — identique en préparation et une fois figé. */
-function LectureAffichee({ lecture }: { lecture: LectureElement }) {
+function LectureAffichee({ lecture, evaluation = null }: { lecture: LectureElement; evaluation?: EvaluationElement | null }) {
   const absente = lecture.valeur === null && lecture.valeurTexte === null;
   return (
     <div className="decision-lecture">
@@ -795,7 +826,12 @@ function LectureAffichee({ lecture }: { lecture: LectureElement }) {
       <p className={`decision-lecture__valeur${absente ? " decision-lecture__valeur--absente" : ""}${lecture.unite === "texte" ? " decision-lecture__valeur--texte" : ""}`}>
         {absente ? "Indisponible" : formatValeurLecture(lecture)}
       </p>
-      {lecture.raison && <p className="decision-lecture__raison">{lecture.raison}</p>}
+      {lecture.raison && (
+        <p className="decision-lecture__raison">
+          {lecture.cause && lecture.valeur === null && lecture.valeurTexte === null ? `${LIBELLES_CAUSE[lecture.cause]} — ` : ""}
+          {lecture.raison}
+        </p>
+      )}
       {lecture.comparaison && (
         <p className="decision-lecture__comparaison">
           {lecture.comparaison.libelle} :{" "}
@@ -807,7 +843,12 @@ function LectureAffichee({ lecture }: { lecture: LectureElement }) {
           )}
         </p>
       )}
-      {lecture.serie && <MiniGraphique serie={lecture.serie} />}
+      {lecture.serie &&
+        (lecture.serie.historique ? (
+          <GraphiqueHistorique serie={lecture.serie} evaluation={evaluation?.historique ?? null} />
+        ) : (
+          <MiniGraphique serie={lecture.serie} />
+        ))}
       {(lecture.parametres.length > 0 || lecture.avertissements.length > 0) && (
         <details className="decision-lecture__details">
           <summary>Paramètres, hypothèses et contexte{lecture.avertissements.length > 0 ? ` · ${lecture.avertissements.length} avertissement${lecture.avertissements.length > 1 ? "s" : ""}` : ""}</summary>
@@ -885,30 +926,127 @@ export function MiniGraphique({ serie }: { serie: SerieLecture }) {
 
 // --- Évaluation d'un élément ------------------------------------------------------------------------
 
+/** Le calcul de Novanta, en clair : résultat global, cause réelle, décompte, moyenne et ses limites. */
+export function ResultatCalcule({ critere, evaluation, lecture }: { critere: Critere; evaluation: EvaluationElement; lecture: LectureElement }) {
+  const { resultat, raison, cause, historique } = evaluation;
+  const portee = critere.type === "seuil" ? porteeDuCritere(critere) : null;
+  const unite = lecture.unite;
+  return (
+    <div className="decision-calcul">
+      <p className={`decision-resultat decision-resultat--${resultat}`}>
+        {critere.type === "seuil" && portee !== "periode" ? `Résultat global (${libellePortee(portee!).toLowerCase()}) : ` : ""}
+        {LIBELLES_RESULTAT[resultat]}
+        {critere.type === "seuil" && (resultat === "satisfait" || resultat === "non_satisfait") && " — calcul de Novanta"}
+        {critere.type === "qualitatif" && (resultat === "satisfait" || resultat === "non_satisfait") && " — appréciation du décideur"}
+      </p>
+      {raison && resultat !== "satisfait" && resultat !== "non_satisfait" && (
+        <p className="decision-lecture__raison">{texteCause(raison, cause, portee !== null && portee !== "periode")}</p>
+      )}
+      {historique && critere.type === "seuil" && (
+        <>
+          <ul className="decision-decompte" aria-label="Décompte période par période">
+            {lignesDecompte(historique).map((l) => (
+              <li key={l.cle}>
+                <strong>{l.libelle} :</strong> {l.texte}
+              </li>
+            ))}
+          </ul>
+          {portee === "periode" && <p className="decision-note">Le résultat porte sur la seule période sélectionnée ; le décompte de l'historique est donné pour information.</p>}
+          {portee === "moyenne" && (
+            <>
+              <p className="decision-note">
+                Moyenne utilisée :{" "}
+                <strong>{historique.moyenne === null ? "aucune (aucune période évaluable)" : formatNombreUnite(historique.moyenne, unite, lecture.uniteLibre)}</strong>
+                {historique.moyenne !== null && ` — moyenne simple de ${formatDecompte(historique.evaluables, historique.total, historique.granularite, " évaluables")}`}
+                {historique.nonEvaluables > 0 && historique.moyenne !== null && " (partielle)"}.
+              </p>
+              {(unite === "pct" || unite === "jours") && (
+                <p className="decision-note">
+                  Limite : moyenne {unite === "pct" ? "des taux" : "des délais"} de chaque période, non pondérée{unite === "pct" ? " par les encaissements" : " par les montants"}.{" "}
+                  {lecture.historiqueAgrege && (
+                    <>
+                      {lecture.historiqueAgrege.libelle} :{" "}
+                      {lecture.historiqueAgrege.valeur === null
+                        ? `non calculable${lecture.historiqueAgrege.raison ? ` (${lecture.historiqueAgrege.raison.replace(/\.$/, "")})` : ""}`
+                        : formatNombreUnite(lecture.historiqueAgrege.valeur, unite, null)}{" "}
+                      — donné pour information, il n'entre pas dans le critère.
+                    </>
+                  )}
+                </p>
+              )}
+            </>
+          )}
+          {portee === "chaque" && <p className="decision-note">Satisfait seulement si chaque période évaluée respecte le seuil, sans période non évaluable.</p>}
+          {portee === "frequence" && historique.frequence !== null && (
+            <p className="decision-note">
+              Fréquence minimale : {formatTauxPct(historique.frequence)} des périodes évaluées. Taux atteint :{" "}
+              {historique.tauxSatisfaction === null ? "aucun" : formatTauxPct(historique.tauxSatisfaction)} (comparé sans arrondi).
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Evaluation({
   element,
   lecture,
-  resultat,
+  evaluation,
+  signature,
   onChange,
 }: {
   element: ElementDossier;
   lecture: LectureElement;
-  resultat: ResultatCritere;
+  evaluation: EvaluationElement;
+  signature: string;
   onChange: (maj: Partial<ElementDossier>) => void;
 }) {
   const critere = element.critere;
+  const resultat = evaluation.resultat;
   const [seuilSaisi, setSeuilSaisi] = useState(critere?.type === "seuil" && critere.seuil !== null ? String(critere.seuil).replace(".", ",") : "");
+  const [frequenceSaisie, setFrequenceSaisie] = useState(
+    critere?.type === "seuil" && critere.frequence !== null && critere.frequence !== undefined ? String(critere.frequence).replace(".", ",") : ""
+  );
   const typeCritere = !critere ? "aucun" : critere.type === "qualitatif" ? "qualitatif" : critere.porte === "evolution" ? "evolution" : "valeur";
   const suggestion = statutSuggere(resultat);
   const seuilInvalide = critere?.type === "seuil" && seuilSaisi.trim() !== "" && lireNombre(seuilSaisi) === null;
+  const frequenceLue = lireNombre(frequenceSaisie);
+  const frequenceInvalide = frequenceSaisie.trim() !== "" && (frequenceLue === null || frequenceLue < 0 || frequenceLue > 100);
+  const avecHistorique = historiquePossible(lecture);
+  const portee = critere?.type === "seuil" ? porteeDuCritere(critere) : "periode";
+  const aRevoir = reevaluationNecessaire(element, signature);
   const id = element.id;
+  // Un statut posé (ou confirmé) retient le calcul qu'il voyait : s'il change, il sera signalé.
+  const poserStatut = (statut: StatutEvaluation) => onChange({ statut, signature: statut === "non_evalue" ? null : signature });
 
   const choisirType = (type: string) => {
     if (type === "aucun") return onChange({ critere: null, reponse: null });
     if (type === "qualitatif") return onChange({ critere: { type: "qualitatif", texte: critere?.type === "qualitatif" ? critere.texte : "" } });
     // Pas de seuil saisi : le critère attend sa valeur (jamais 0 par défaut).
     const seuil = lireNombre(seuilSaisi);
-    onChange({ critere: { type: "seuil", porte: type === "evolution" ? "evolution" : "valeur", operateur: critere?.type === "seuil" ? critere.operateur : ">=", seuil }, reponse: null });
+    const operateur = critere?.type === "seuil" ? critere.operateur : ">=";
+    if (type === "evolution") return onChange({ critere: { type: "seuil", porte: "evolution", operateur, seuil }, reponse: null });
+    const precedent = critere?.type === "seuil" && critere.porte === "valeur" ? critere : null;
+    onChange({
+      critere: {
+        type: "seuil",
+        porte: "valeur",
+        operateur,
+        seuil,
+        ...(precedent?.portee ? { portee: precedent.portee } : {}),
+        ...(precedent?.portee === "frequence" ? { frequence: precedent.frequence ?? null } : {}),
+      },
+      reponse: null,
+    });
+  };
+  const choisirPortee = (p: PorteeCritere) => {
+    if (critere?.type !== "seuil") return;
+    const { portee: _ancienne, frequence: _f, ...reste } = critere;
+    void _ancienne;
+    void _f;
+    if (p === "periode") return onChange({ critere: reste });
+    onChange({ critere: { ...reste, portee: p, ...(p === "frequence" ? { frequence: frequenceLue !== null && !frequenceInvalide ? frequenceLue : null } : {}) } });
   };
 
   return (
@@ -922,8 +1060,32 @@ function Evaluation({
           <option value="qualitatif">Critère qualitatif</option>
         </select>
       </div>
+      {critere?.type === "seuil" && critere.porte === "valeur" && avecHistorique && (
+        <div className="action-champ">
+          <span className="decision-texte__libelle" id={`portee-${id}`}>
+            Type d'objectif
+          </span>
+          <div className="selecteur" role="radiogroup" aria-labelledby={`portee-${id}`}>
+            {PORTEES.map((p) => (
+              <button
+                key={p.cle}
+                type="button"
+                role="radio"
+                aria-checked={portee === p.cle}
+                title={p.description}
+                className={`btn-secondaire${portee === p.cle ? " btn-module--actif" : ""}`}
+                onClick={() => choisirPortee(p.cle)}
+              >
+                {p.libelle}
+              </button>
+            ))}
+          </div>
+          <p className="decision-note">{PORTEES.find((p) => p.cle === portee)?.description}</p>
+        </div>
+      )}
       {critere?.type === "seuil" && (
         <div className="decision-evaluation__seuil">
+          {portee !== "periode" && <span className="decision-note">{portee === "moyenne" ? "Moyenne" : "Chaque période"}</span>}
           <select aria-label="Comparateur" value={critere.operateur} onChange={(e) => onChange({ critere: { ...critere, operateur: e.target.value as Operateur } })}>
             {OPERATEURS.map((o) => (
               <option key={o.cle} value={o.cle}>
@@ -949,7 +1111,31 @@ function Evaluation({
           </span>
         </div>
       )}
-      {seuilInvalide && <p className="login-erreur">Saisissez un nombre (ex. 100 000 ou 3,5).</p>}
+      {seuilInvalide && <p className="login-erreur">Saisissez un nombre (ex. 100 000, -5 ou 3,5).</p>}
+      {critere?.type === "seuil" && portee === "frequence" && (
+        <div className="decision-evaluation__seuil">
+          <label htmlFor={`frequence-${id}`} className="decision-note">
+            Satisfait sur au moins
+          </label>
+          <span className="action-champ-unite">
+            <input
+              id={`frequence-${id}`}
+              type="text"
+              inputMode="decimal"
+              value={frequenceSaisie}
+              aria-invalid={frequenceInvalide}
+              onChange={(e) => {
+                setFrequenceSaisie(e.target.value);
+                const n = lireNombre(e.target.value);
+                onChange({ critere: { ...critere, frequence: n !== null && n >= 0 && n <= 100 ? n : null } });
+              }}
+            />
+            <span>%</span>
+          </span>
+          <span className="decision-note">des périodes évaluées (fréquence minimale, distincte du seuil)</span>
+        </div>
+      )}
+      {frequenceInvalide && <p className="login-erreur">La fréquence minimale s'exprime entre 0 et 100 %.</p>}
       {critere?.type === "qualitatif" && (
         <>
           <div className="action-champ">
@@ -974,26 +1160,28 @@ function Evaluation({
           </div>
         </>
       )}
-      {critere && (
-        <p className={`decision-resultat decision-resultat--${resultat}`}>
-          {LIBELLES_RESULTAT[resultat]}
-          {critere.type === "seuil" && (resultat === "satisfait" || resultat === "non_satisfait") && " (calcul de Novanta)"}
-          {critere.type === "seuil" && resultat === "indetermine" && " : valeur indisponible"}
-        </p>
-      )}
+      {critere && <ResultatCalcule critere={critere} evaluation={evaluation} lecture={lecture} />}
       <div className="action-champ">
-        <label htmlFor={`statut-${id}`}>Statut d'évaluation</label>
-        <select id={`statut-${id}`} value={element.statut} onChange={(e) => onChange({ statut: e.target.value as StatutEvaluation })}>
+        <label htmlFor={`statut-${id}`}>Votre statut d'évaluation</label>
+        <select id={`statut-${id}`} value={element.statut} onChange={(e) => poserStatut(e.target.value as StatutEvaluation)}>
           {STATUTS_EVALUATION.map((s) => (
             <option key={s.cle} value={s.cle}>
               {s.libelle}
             </option>
           ))}
         </select>
+        {aRevoir && (
+          <p className="decision-reevaluation" role="status">
+            Le calcul de Novanta a changé depuis votre statut : réévaluation nécessaire.
+            <button type="button" className="action-lien-secondaire" onClick={() => poserStatut(element.statut)}>
+              Confirmer « {libelleStatut(element.statut)} »
+            </button>
+          </p>
+        )}
         {suggestion && suggestion !== element.statut && (
           <p className="decision-suggestion">
-            Le critère propose « {libelleStatut(suggestion)} ».{" "}
-            <button type="button" className="action-lien-secondaire" onClick={() => onChange({ statut: suggestion })}>
+            Le calcul propose « {libelleStatut(suggestion)} ».{" "}
+            <button type="button" className="action-lien-secondaire" onClick={() => poserStatut(suggestion)}>
               Retenir
             </button>
           </p>
@@ -1068,7 +1256,7 @@ function AjoutElement({
       </div>
       <div className="decision-ajout__groupes">
         <GroupeAjout titre="Passé · P&L" indisponible={droits.passe ? null : "Non inclus dans votre offre."} note={`Ajouté sur ${libellePeriode("month", moisDernier, exercice).toLowerCase()}, vs mois précédent : période et comparaison se règlent ensuite.`}>
-          {CLES_LIGNES_PNL.map((cle) => (
+          {CLES_LIGNES_PNL.filter((cle) => CATALOGUE_KPI[cle].famille === "performance").map((cle) => (
             <BoutonAjout
               key={cle}
               libelle={definitionLigne(cle).libelle}
@@ -1079,12 +1267,24 @@ function AjoutElement({
           ))}
         </GroupeAjout>
         <GroupeAjout titre="Passé · BFR" indisponible={droits.bfr ? null : "Non inclus dans votre offre."}>
-          <BoutonAjout
-            libelle="BFR — dernière situation validée"
-            description="Créances + stocks − dettes fournisseurs, HT, tel que validé dans Passé › BFR."
-            desactive={!droits.bfr}
-            onClick={() => ajout({ type: "passe_bfr", comparaison: "precedente" }, "BFR")}
-          />
+          {(["bfr", "creances_clients", "dettes_fournisseurs"] as CleKpiSituation[]).map((cle) => (
+            <BoutonAjout
+              key={cle}
+              libelle={`${CATALOGUE_KPI[cle].libelle} — dernière situation validée`}
+              description={cle === "bfr" ? "Créances + stocks − dettes fournisseurs, HT, tel que validé dans Passé › BFR." : CATALOGUE_KPI[cle].description}
+              desactive={!droits.bfr}
+              onClick={() => ajout(cle === "bfr" ? { type: "passe_bfr", comparaison: "precedente" } : { type: "passe_bfr", cle, comparaison: "precedente" }, CATALOGUE_KPI[cle].libelle)}
+            />
+          ))}
+          {CLES_LIGNES_PNL.filter((cle) => CATALOGUE_KPI[cle].famille === "bfr").map((cle) => (
+            <BoutonAjout
+              key={cle}
+              libelle={CATALOGUE_KPI[cle].libelle}
+              description={`${CATALOGUE_KPI[cle].description}${indicateurAutorise(cle, droits) ? "" : " Non inclus dans votre offre."}`}
+              desactive={!indicateurAutorise(cle, droits)}
+              onClick={() => ajout({ type: "passe_pnl", cle, typePeriode: "month", periodeDebut: moisDernier.debut, comparaison: "precedente" }, CATALOGUE_KPI[cle].libelle)}
+            />
+          ))}
         </GroupeAjout>
         <GroupeAjout titre="Futur · Projection de trésorerie" indisponible={droits.futur ? null : "Non inclus dans votre offre."} note="Perspectives pondérées (probabilités) : pas encore sélectionnables.">
           {(Object.keys(PROJECTIONS) as CleProjection[]).map((cle) => (
@@ -1119,7 +1319,7 @@ function AjoutElement({
 }
 
 function definitionLigneSure(cle: string): string | null {
-  return (CLES_LIGNES_PNL as string[]).includes(cle) ? definitionLigne(cle as (typeof CLES_LIGNES_PNL)[number]).libelle : cle === "bfr" ? "BFR" : null;
+  return cle in CATALOGUE_KPI ? CATALOGUE_KPI[cle as keyof typeof CATALOGUE_KPI].libelle : null;
 }
 
 function GroupeAjout({ titre, indisponible = null, note, children }: { titre: string; indisponible?: string | null; note?: string; children?: React.ReactNode }) {
@@ -1200,9 +1400,10 @@ interface LigneRecap {
   id: string;
   lecture: LectureElement;
   critere: Critere | null;
-  resultat: ResultatCritere;
+  evaluation: EvaluationElement;
   statut: StatutEvaluation;
   commentaire: string;
+  aRevoir: boolean;
 }
 
 function Recapitulatif({ lignes }: { lignes: LigneRecap[] }) {
@@ -1242,10 +1443,18 @@ function Recapitulatif({ lignes }: { lignes: LigneRecap[] }) {
                 </td>
                 <td>
                   {libelleCritere(l.critere, l.lecture)}
-                  {l.critere && <span>{LIBELLES_RESULTAT[l.resultat]}</span>}
+                  {l.critere && <span>{LIBELLES_RESULTAT[l.evaluation.resultat]}</span>}
+                  {l.evaluation.historique && (
+                    <span>
+                      {formatDecompte(l.evaluation.historique.satisfaits, l.evaluation.historique.evaluables, l.evaluation.historique.granularite, " évaluables")} satisfaits
+                      {l.evaluation.historique.tauxSatisfaction !== null ? ` (${formatTauxPct(l.evaluation.historique.tauxSatisfaction)})` : ""}
+                      {l.evaluation.historique.nonEvaluables > 0 ? ` · ${l.evaluation.historique.nonEvaluables} non évaluable${l.evaluation.historique.nonEvaluables > 1 ? "s" : ""}` : ""}
+                    </span>
+                  )}
                 </td>
                 <td>
                   <span className={`decision-statut decision-statut--${l.statut}`}>{libelleStatut(l.statut)}</span>
+                  {l.aRevoir && <span className="decision-reevaluation">À réévaluer</span>}
                 </td>
                 <td className="decision-recap__commentaire">{l.commentaire || "—"}</td>
               </tr>
@@ -1379,19 +1588,15 @@ function DecisionValidee({
               </div>
               <div className="decision-element__corps">
                 <div className="decision-element__donnees">
-                  <LectureAffichee lecture={e.lecture} />
+                  <LectureAffichee lecture={e.lecture} evaluation={evaluationFigee(e)} />
                 </div>
                 <div className="decision-evaluation decision-evaluation--figee">
                   <p>
                     <span className="decision-texte__libelle">Critère</span>
                     {libelleCritere(e.critere, e.lecture)}
                   </p>
-                  {e.critere && (
-                    <p className={`decision-resultat decision-resultat--${e.resultat}`}>
-                      {LIBELLES_RESULTAT[e.resultat]}
-                      {e.critere.type === "qualitatif" && e.reponse ? " (réponse du décideur)" : ""}
-                    </p>
-                  )}
+                  {e.critere && <ResultatCalcule critere={e.critere} evaluation={evaluationFigee(e)} lecture={e.lecture} />}
+                  {e.reevaluationNecessaire && <p className="decision-reevaluation">Statut posé sur un calcul antérieur : signalé à la validation.</p>}
                   <p>
                     <span className="decision-texte__libelle">Commentaire</span>
                     {e.commentaire || "—"}
@@ -1402,7 +1607,17 @@ function DecisionValidee({
           ))}
         </ol>
       </div>
-      <Recapitulatif lignes={photo.elements.map((e) => ({ id: e.id, lecture: e.lecture, critere: e.critere, resultat: e.resultat, statut: e.statut, commentaire: e.commentaire }))} />
+      <Recapitulatif
+        lignes={photo.elements.map((e) => ({
+          id: e.id,
+          lecture: e.lecture,
+          critere: e.critere,
+          evaluation: evaluationFigee(e),
+          statut: e.statut,
+          commentaire: e.commentaire,
+          aRevoir: e.reevaluationNecessaire === true,
+        }))}
+      />
     </>
   );
 }

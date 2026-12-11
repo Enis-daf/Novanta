@@ -5797,6 +5797,20 @@ button.passe-cible--lien:focus-visible,
   border: none;
 }
 
+.action-famille--large {
+  grid-column: 1 / -1;
+}
+
+.action-familles__titre {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--couleur-texte);
+}
+
 .action-famille legend {
   margin-bottom: var(--space-1);
   padding: 0;
@@ -7542,6 +7556,242 @@ button.passe-cible--lien:focus-visible,
   font-size: 11px;
   color: var(--couleur-texte-secondaire);
   font-variant-numeric: tabular-nums;
+}
+
+/* Historique d'un élément (Décision) : couleur = résultat du critère, jamais le signe ; aucune
+   nouvelle couleur (teal « satisfait » et accent foncé « non satisfait » sont ceux des résultats). */
+.decision-histo {
+  margin: var(--space-1) 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.decision-histo__entete {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.decision-histo__titre {
+  font-weight: 600;
+  color: var(--couleur-texte-option);
+}
+
+.decision-histo__outils {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.decision-histo__case {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--couleur-texte-option);
+  cursor: pointer;
+}
+
+.decision-histo__trace {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.decision-histo__trace svg {
+  display: block;
+  overflow: visible;
+}
+
+.decision-histo__periode {
+  outline: none;
+  cursor: default;
+}
+
+.decision-histo__periode:focus-visible .decision-histo__zone {
+  fill: var(--couleur-rail);
+}
+
+.decision-histo__zone {
+  fill: transparent;
+}
+
+.decision-histo__barre--satisfait {
+  fill: #0f766e;
+}
+
+.decision-histo__barre--non-satisfait {
+  fill: var(--couleur-accent-fonce);
+}
+
+.decision-histo__barre--neutre {
+  fill: var(--couleur-texte-option);
+  opacity: 0.55;
+}
+
+.decision-histo__barre--vide {
+  fill: none;
+  stroke: var(--couleur-texte-secondaire);
+  stroke-dasharray: 2 2;
+}
+
+.decision-histo__selection {
+  fill: none;
+  stroke: var(--couleur-texte);
+  stroke-width: 1.5;
+}
+
+.decision-histo__seuil {
+  stroke: var(--couleur-texte);
+  stroke-width: 1;
+  stroke-dasharray: 6 4;
+}
+
+.decision-histo__moyenne {
+  stroke: var(--couleur-texte-option);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 3;
+  stroke-linecap: round;
+}
+
+.decision-histo__valeur {
+  font-size: 10px;
+  fill: var(--couleur-texte);
+  font-variant-numeric: tabular-nums;
+}
+
+.decision-histo__axe {
+  font-size: 10px;
+  fill: var(--couleur-texte-secondaire);
+}
+
+.decision-histo__axe--selection {
+  font-weight: 700;
+  fill: var(--couleur-texte);
+}
+
+.decision-histo__infobulle {
+  position: absolute;
+  z-index: 2;
+  width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--couleur-filet);
+  border-radius: var(--radius-sm);
+  background: var(--couleur-fond, #fff);
+  font-size: 12px;
+  color: var(--couleur-texte-option);
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.decision-histo__infobulle strong {
+  color: var(--couleur-texte);
+}
+
+.decision-histo__legende {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 11px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.decision-histo__legende li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.decision-histo__puce {
+  width: 10px;
+  height: 10px;
+  display: inline-block;
+}
+
+.decision-histo__puce--satisfait {
+  background: #0f766e;
+}
+
+.decision-histo__puce--non-satisfait {
+  background: var(--couleur-accent-fonce);
+}
+
+.decision-histo__puce--neutre {
+  background: var(--couleur-texte-option);
+  opacity: 0.55;
+}
+
+.decision-histo__puce--vide {
+  border: 1px dashed var(--couleur-texte-secondaire);
+}
+
+.decision-histo__puce--selection {
+  border: 1.5px solid var(--couleur-texte);
+}
+
+.decision-histo__trait {
+  width: 16px;
+  height: 0;
+  display: inline-block;
+  border-top: 1px dashed var(--couleur-texte);
+}
+
+.decision-histo__trait--moyenne {
+  border-top: 2px dotted var(--couleur-texte-option);
+}
+
+.decision-calcul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Décompte d'un critère sur l'historique : synthétique, résultat global à part. */
+.decision-decompte {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--couleur-texte-option);
+  font-variant-numeric: tabular-nums;
+}
+
+.decision-decompte strong {
+  color: var(--couleur-texte);
+  font-weight: 600;
+}
+
+.decision-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.decision-reevaluation {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--couleur-accent-fonce);
+}
+
+.decision-evaluation .selecteur {
+  flex-wrap: wrap;
 }
 
 .decision-evaluation {

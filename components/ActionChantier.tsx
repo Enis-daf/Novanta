@@ -5,6 +5,8 @@ import Cartouche from "@/components/Cartouche";
 import ActionCreation, { ChantierALancer } from "@/components/ActionCreation";
 import ActionKpiCarte from "@/components/ActionKpiCarte";
 import {
+  BesoinsDonnees,
+  besoinsDonnees,
   CarteKpi,
   carteDuSuivi,
   CLE_PERSONNALISE,
@@ -30,7 +32,7 @@ import {
   lancerChantier,
   supprimerChantierCloture,
 } from "@/lib/actionRepository";
-import type { PreparationSuivi } from "@/lib/actionDecision";
+import type { DroitsDecision, PreparationSuivi } from "@/lib/actionDecision";
 import { IssueSuppression, MESSAGES_SUPPRESSION } from "@/lib/actionSuppression";
 import { todayISO } from "@/lib/dates";
 import { ConfigExercice } from "@/lib/fiscalPeriods";
@@ -40,6 +42,8 @@ import { Periode } from "@/lib/pastTransactions";
 
 interface ActionChantierProps {
   organizationId: string;
+  // Offre : les indicateurs du catalogue commun que le Suivi peut proposer (même règle que Décision).
+  droits?: DroitsDecision;
   // Décision ↔ Suivi : ce que la définition du chantier peut reprendre du dossier de décision
   // (sur proposition, jamais d'office), et le rattachement du dossier au chantier lancé.
   preparation?: () => Promise<PreparationSuivi | null>;
@@ -58,7 +62,7 @@ type Chargement =
  * actif, puis les données du module Passé sur sa période ; sans chantier, propose d'en définir un.
  * Les chantiers clôturés restent consultables dans l'onglet Historique, tels qu'à leur clôture.
  */
-export default function ActionChantier({ organizationId, preparation, apresLancement, creationDemandee = 0 }: ActionChantierProps) {
+export default function ActionChantier({ organizationId, droits, preparation, apresLancement, creationDemandee = 0 }: ActionChantierProps) {
   const aujourdhui = todayISO();
   const [chargement, setChargement] = useState<Chargement>({ etat: "chargement" });
   const [rechargement, setRechargement] = useState(0);
@@ -119,7 +123,7 @@ export default function ActionChantier({ organizationId, preparation, apresLance
   }, [organizationId, rechargement]);
 
   const chargerDonnees = useCallback(
-    (fenetre: Periode, avecBfr: boolean) => chargerDonneesPasse(supabase!, organizationId, fenetre, avecBfr),
+    (fenetre: Periode, besoins: BesoinsDonnees) => chargerDonneesPasse(supabase!, organizationId, fenetre, besoins),
     [organizationId]
   );
 
@@ -224,6 +228,7 @@ export default function ActionChantier({ organizationId, preparation, apresLance
             chargerDonnees={chargerDonnees}
             lancer={lancer}
             annuler={() => setCreation(false)}
+            droits={droits}
             preparation={repris}
           />
         )
@@ -299,7 +304,7 @@ function SuiviCharge({
   charge: ChantierCharge;
   exercice: ConfigExercice;
   aujourdhui: string;
-  chargerDonnees: (fenetre: Periode, avecBfr: boolean) => Promise<{ donnees: DonneesPasse; axeAConfigurer: boolean }>;
+  chargerDonnees: (fenetre: Periode, besoins: BesoinsDonnees) => Promise<{ donnees: DonneesPasse; axeAConfigurer: boolean }>;
   onCloture: () => void;
 }) {
   const { chantier } = charge;
@@ -307,14 +312,16 @@ function SuiviCharge({
   const [donnees, setDonnees] = useState<
     { etat: "chargement" } | { etat: "erreur" } | { etat: "pret"; donnees: DonneesPasse; axeAConfigurer: boolean }
   >({ etat: "chargement" });
-  const avecBfr = chantier.kpis.some((k) => k.cle === "bfr");
+  const besoins = besoinsDonnees(chantier.kpis.map((k) => k.cle));
+  const avecBfr = besoins.bfr;
+  const avecFactures = besoins.factures;
 
   useEffect(() => {
     let annule = false;
     // Rien à lire avant le début du chantier : un chantier à venir n'a aucune valeur.
     const fenetre = chantier.periode.debut <= aujourdhui ? { debut: chantier.periode.debut, fin: [chantier.periode.fin, aujourdhui].sort()[0] } : null;
     (fenetre
-      ? chargerDonnees(fenetre, avecBfr)
+      ? chargerDonnees(fenetre, { bfr: avecBfr, factures: avecFactures })
       : Promise.resolve({
           donnees: { transactions: [], axeId: null, mappings: new Map(), ajustements: [], premiereOperation: null, situationsBfr: [] },
           axeAConfigurer: false,
@@ -331,7 +338,7 @@ function SuiviCharge({
     return () => {
       annule = true;
     };
-  }, [chantier.periode.debut, chantier.periode.fin, aujourdhui, avecBfr, chargerDonnees]);
+  }, [chantier.periode.debut, chantier.periode.fin, aujourdhui, avecBfr, avecFactures, chargerDonnees]);
 
   const cartes = useMemo(
     () =>

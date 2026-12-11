@@ -121,6 +121,8 @@ export default function ActionPage() {
             passe: droits.capacites.canViewReporting,
             bfr: droits.capacites.canViewWorkingCapital,
             futur: droits.capacites.canViewForecast,
+            delaiClients: droits.capacites.canViewDSO,
+            delaiFournisseurs: droits.capacites.canViewDPO,
           }}
         />
       ) : (

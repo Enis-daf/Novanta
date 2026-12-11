@@ -2,16 +2,26 @@ import type { jsPDF } from "jspdf";
 import {
   decompteStatuts,
   ElementPhotographie,
+  evaluationFigee,
+  EvaluationHistorique,
+  formatDecompte,
   formatEvolution,
   formatNombreUnite,
+  formatTauxPct,
   formatValeurLecture,
+  LIBELLES_CAUSE,
   libelleCritere,
+  libellePortee,
   libelleStatut,
   LIBELLES_RESULTAT,
+  lignesDecompte,
+  OPERATEURS,
   PhotographieDecision,
+  porteeDuCritere,
   SerieLecture,
+  texteCause,
 } from "./actionDecision";
-import { formatJourLong } from "./actionChantier";
+import { formatJourLong, TYPES_PERIODE } from "./actionChantier";
 import { NEUTRES, TEINTE_DEGRADATION, TEINTE_SERIE_PRINCIPALE } from "./dataviz";
 import { formatKiloEuros } from "./format";
 import { textePdf } from "./pastPdfModel";
@@ -149,6 +159,88 @@ function graphique(doc: jsPDF, serie: SerieLecture, x: number, y: number, l: num
   ecrire(doc, serie.points[n - 1].libelle, x + l, y + h + 10, { taille: 6, couleur: NEUTRES.secondaire, aDroite: true });
 }
 
+/**
+ * Historique figé (lisible sans interaction) : une barre par période, colorée par SON résultat
+ * (satisfait / non satisfait ; neutre sans critère), la valeur écrite au-dessus de chaque barre,
+ * la période sélectionnée encadrée, le seuil en tirets et la moyenne en pointillés.
+ */
+function graphiqueHistorique(doc: jsPDF, serie: SerieLecture, evaluation: EvaluationHistorique | null, x: number, y: number, l: number, h: number) {
+  const points = serie.points;
+  const n = points.length;
+  const valeurs = points.map((p) => p.valeur).filter((v): v is number => v !== null);
+  const repere = [0, ...valeurs];
+  if (evaluation) repere.push(evaluation.seuil);
+  const moyenne = evaluation?.portee === "moyenne" && evaluation.moyenne !== null ? evaluation.moyenne : null;
+  if (moyenne !== null) repere.push(moyenne);
+  const max = Math.max(...repere);
+  const min = Math.min(...repere);
+  const etendue = max - min || 1;
+  const yDe = (v: number) => y + ((max - v) / etendue) * h;
+  const zero = yDe(0);
+  trait(doc, x, zero, x + l, NEUTRES.secondaire, 0.4);
+  const pas = l / n;
+  const largeurBarre = Math.min(24, Math.max(3, pas * 0.56));
+  const etiquette = (v: number) => (serie.unite === "eur" ? formatKiloEuros(v, Math.abs(v) < 10_000 ? 1 : 0) : formatNombreUnite(v, serie.unite, null));
+  points.forEach((p, i) => {
+    const cx = x + i * pas + pas / 2;
+    const bx = cx - largeurBarre / 2;
+    const selection = p.selectionnee === true || (p.selectionnee === undefined && i === n - 1);
+    const resultat = evaluation ? evaluation.resultats[i] : null;
+    let haut = zero - 5;
+    let hauteur = 5;
+    if (p.valeur === null) {
+      doc.setDrawColor(NEUTRES.secondaire);
+      doc.setLineWidth(0.4);
+      doc.setLineDashPattern([1.5, 1.5], 0);
+      doc.rect(bx, haut, largeurBarre, hauteur, "S");
+      doc.setLineDashPattern([], 0);
+      doc.setFont(POLICE, "normal");
+      doc.setFontSize(5.5);
+      ecrire(doc, "n.é.", cx - doc.getTextWidth("n.é.") / 2, haut - 3, { taille: 5.5, couleur: NEUTRES.secondaire });
+    } else {
+      haut = Math.min(yDe(p.valeur), zero);
+      hauteur = Math.max(0.6, Math.abs(yDe(p.valeur) - zero));
+      doc.setFillColor(resultat === "satisfait" ? TEINTE_SERIE_PRINCIPALE : resultat === "non_satisfait" ? TEINTE_DEGRADATION : NEUTRES.autres);
+      doc.rect(bx, haut, largeurBarre, hauteur, "F");
+      const texte = etiquette(p.valeur);
+      doc.setFont(POLICE, "normal");
+      doc.setFontSize(5.5);
+      const lt = doc.getTextWidth(textePolice(texte));
+      const yTexte = p.valeur < 0 ? haut + hauteur + 6 : haut - 2.5;
+      ecrire(doc, texte, cx - lt / 2, yTexte, { taille: 5.5 });
+    }
+    if (selection) {
+      doc.setDrawColor(NEUTRES.encre);
+      doc.setLineWidth(0.8);
+      doc.rect(bx - 2, haut - 2, largeurBarre + 4, hauteur + 4, "S");
+    }
+    const libelle = p.court ?? p.libelle;
+    doc.setFont(POLICE, selection ? "bold" : "normal");
+    doc.setFontSize(5.5);
+    const ll = doc.getTextWidth(textePolice(libelle));
+    ecrire(doc, libelle, cx - ll / 2, y + h + 9, { taille: 5.5, gras: selection, couleur: selection ? NEUTRES.encre : NEUTRES.secondaire });
+  });
+  const ligneHorizontale = (v: number, motif: number[], texte: string, yTexte: number) => {
+    doc.setDrawColor(NEUTRES.encre);
+    doc.setLineWidth(0.5);
+    doc.setLineDashPattern(motif, 0);
+    doc.line(x, yDe(v), x + l, yDe(v));
+    doc.setLineDashPattern([], 0);
+    ecrire(doc, texte, x - 4, yTexte + 2, { taille: 5.5, couleur: NEUTRES.encre, aDroite: true });
+  };
+  const ySeuil = evaluation ? yDe(evaluation.seuil) : null;
+  if (evaluation) {
+    const op = OPERATEURS.find((o) => o.cle === evaluation.operateur)!.libelle;
+    ligneHorizontale(evaluation.seuil, [3, 2], `Seuil ${op} ${etiquette(evaluation.seuil)}`, ySeuil!);
+  }
+  if (moyenne !== null) {
+    // Étiquettes jamais superposées : la moyenne s'écarte du seuil quand les deux lignes sont proches.
+    let yMoyenne = yDe(moyenne);
+    if (ySeuil !== null && Math.abs(yMoyenne - ySeuil) < 8) yMoyenne = yMoyenne <= ySeuil ? ySeuil - 8 : ySeuil + 8;
+    ligneHorizontale(moyenne, [0.6, 1.6], `Moy. ${etiquette(moyenne)}`, yMoyenne);
+  }
+}
+
 // --- Blocs ---------------------------------------------------------------------------------------
 
 const COULEUR_STATUT: Record<string, string> = {
@@ -171,7 +263,15 @@ function synthese(doc: jsPDF, mise: Mise, photo: PhotographieDecision) {
   trait(doc, PAGE.marge, mise.y, DROITE, NEUTRES.secondaire, 0.5);
   photo.elements.forEach((e, i) => {
     const libelle = lignes(doc, e.lecture.libelle, col.valeur - col.element - 92, { taille: 7.5, gras: true }).slice(0, 2);
-    const critere = lignes(doc, e.resultat === "sans_critere" ? LIBELLES_RESULTAT.sans_critere : `${libelleCritere(e.critere, e.lecture)} · ${LIBELLES_RESULTAT[e.resultat]}`, col.statut - col.critere - 78, { taille: 7 }).slice(0, 2);
+    const ev = evaluationFigee(e);
+    const h = ev.historique;
+    const decompte = h && e.critere?.type === "seuil" ? ` · ${h.satisfaits}/${h.evaluables} évaluables${h.nonEvaluables > 0 ? `, ${h.nonEvaluables} n.é.` : ""}` : "";
+    const critere = lignes(
+      doc,
+      ev.resultat === "sans_critere" ? LIBELLES_RESULTAT.sans_critere : `${libelleCritere(e.critere, e.lecture)} · ${LIBELLES_RESULTAT[ev.resultat]}${decompte}`,
+      col.statut - col.critere - 78,
+      { taille: 7 }
+    ).slice(0, 3);
     // Valeur bornée à sa colonne : un texte libre long passe à la ligne au lieu de recouvrir l'intitulé
     // (le texte entier figure dans le détail de l'élément).
     const valeurComplete = lignes(doc, formatValeurLecture(e.lecture), 86, { taille: 7.5 });
@@ -199,7 +299,7 @@ function synthese(doc: jsPDF, mise: Mise, photo: PhotographieDecision) {
 function detailElement(doc: jsPDF, mise: Mise, e: ElementPhotographie, rang: number) {
   const l = e.lecture;
   // L'en-tête, la valeur et le graphique d'un élément restent sur la même page.
-  mise.assurer(l.serie ? 215 : 110);
+  mise.assurer(l.serie?.historique ? 250 : l.serie ? 215 : 110);
   mise.y += 10;
   ecrire(doc, `${rang}. ${l.libelle}`, PAGE.marge, mise.y + 10, { taille: 10.5, gras: true });
   ecrire(doc, libelleStatut(e.statut), DROITE, mise.y + 10, { taille: 8, gras: true, couleur: COULEUR_STATUT[e.statut], aDroite: true });
@@ -208,9 +308,10 @@ function detailElement(doc: jsPDF, mise: Mise, e: ElementPhotographie, rang: num
   mise.y += 14;
 
   // Valeur et comparaison
-  ecrire(doc, formatValeurLecture(l), PAGE.marge, mise.y + 16, { taille: 17, gras: true, couleur: l.valeur === null && l.valeurTexte === null ? NEUTRES.secondaire : NEUTRES.encre });
+  const absente = l.valeur === null && l.valeurTexte === null;
+  ecrire(doc, absente ? "Indisponible" : formatValeurLecture(l), PAGE.marge, mise.y + 16, { taille: absente ? 13 : 17, gras: true, couleur: absente ? NEUTRES.secondaire : NEUTRES.encre });
   mise.y += 22;
-  if (l.raison) mise.paragraphe(`Valeur indisponible : ${l.raison}`, { taille: 7.5, couleur: NEUTRES.secondaire });
+  if (l.raison) mise.paragraphe(`Valeur indisponible${l.cause ? ` (${LIBELLES_CAUSE[l.cause].toLowerCase()})` : ""} : ${l.raison}`, { taille: 7.5, couleur: NEUTRES.secondaire });
   if (l.provisoire) mise.paragraphe("Valeur provisoire (période en cours au moment de la décision).", { taille: 7.5, couleur: NEUTRES.secondaire });
   if (l.periode && l.periode.debut) mise.paragraphe(`Période de référence : du ${formatJourLong(l.periode.debut)} au ${formatJourLong(l.periode.fin)}`, { taille: 7.5 });
   if (l.comparaison) {
@@ -220,7 +321,25 @@ function detailElement(doc: jsPDF, mise: Mise, e: ElementPhotographie, rang: num
     mise.paragraphe(`Comparaison — ${c.libelle} : ${valeur} · ${evo}${c.raison ? ` (${c.raison})` : ""}`, { taille: 7.5 });
   }
 
-  if (l.serie) {
+  const evaluation = evaluationFigee(e);
+  if (l.serie?.historique) {
+    const hs = l.serie.historique;
+    mise.assurer(128);
+    mise.y += 6;
+    const granularite = TYPES_PERIODE.find((t) => t.cle === hs.granularite)?.libelle ?? "";
+    ecrire(doc, `${granularite} · ${hs.profondeur}`, PAGE.marge, mise.y + 7, { taille: 6.5, gras: true, capitales: true, couleur: NEUTRES.secondaire });
+    mise.y += 10;
+    mise.paragraphe(`${hs.couverture}. Période sélectionnée : ${hs.selection} (encadrée).`, { taille: 6.5, couleur: NEUTRES.secondaire });
+    graphiqueHistorique(doc, l.serie, evaluation.historique, PAGE.marge + 70, mise.y + 14, LARGEUR - 70, 58);
+    mise.y += 90;
+    const absentes = l.serie.points.filter((p) => p.valeur === null);
+    if (absentes.length > 0) {
+      mise.paragraphe(
+        `Non évaluable (n.é.) : ${absentes.map((p) => `${p.libelle} — ${p.raison ? p.raison.replace(/\.$/, "") : p.cause ? LIBELLES_CAUSE[p.cause].toLowerCase() : "cause non précisée"}`).join(" ; ")}.`,
+        { taille: 6.5, couleur: NEUTRES.secondaire }
+      );
+    }
+  } else if (l.serie) {
     mise.assurer(92);
     mise.y += 6;
     ecrire(doc, l.serie.titre, PAGE.marge, mise.y + 7, { taille: 6.5, gras: true, capitales: true, couleur: NEUTRES.secondaire });
@@ -239,9 +358,43 @@ function detailElement(doc: jsPDF, mise: Mise, e: ElementPhotographie, rang: num
   mise.y += 6;
   trait(doc, PAGE.marge, mise.y, DROITE);
   mise.y += 4;
-  mise.paragraphe(`Critère : ${libelleCritere(e.critere, l)} — ${LIBELLES_RESULTAT[e.resultat]}`, { taille: 8 });
+  const portee = e.critere?.type === "seuil" ? porteeDuCritere(e.critere) : null;
+  mise.paragraphe(
+    `Critère : ${libelleCritere(e.critere, l)}${portee ? ` (type d'objectif : ${libellePortee(portee).toLowerCase()})` : ""} — ${portee && portee !== "periode" ? "résultat global : " : ""}${LIBELLES_RESULTAT[evaluation.resultat]}`,
+    { taille: 8 }
+  );
+  if (evaluation.raison && evaluation.resultat !== "satisfait" && evaluation.resultat !== "non_satisfait") {
+    mise.paragraphe(texteCause(evaluation.raison, evaluation.cause, portee !== null && portee !== "periode"), { taille: 7.5, couleur: NEUTRES.secondaire });
+  }
+  const h = evaluation.historique;
+  if (h && e.critere?.type === "seuil") {
+    mise.paragraphe(lignesDecompte(h).map((d) => `${d.libelle} : ${d.texte}`).join(" · "), { taille: 7.5 });
+    if (portee === "periode") mise.paragraphe("Résultat sur la seule période sélectionnée ; décompte de l'historique donné pour information.", { taille: 7, couleur: NEUTRES.secondaire });
+    if (portee === "moyenne") {
+      mise.paragraphe(
+        `Moyenne utilisée : ${h.moyenne === null ? "aucune (aucune période évaluable)" : `${formatNombreUnite(h.moyenne, l.unite, l.uniteLibre)} — moyenne simple de ${formatDecompte(h.evaluables, h.total, h.granularite, " évaluables")}`}.`,
+        { taille: 7.5 }
+      );
+      if (l.unite === "pct" || l.unite === "jours") {
+        const agrege = l.historiqueAgrege;
+        mise.paragraphe(
+          `Limite : moyenne ${l.unite === "pct" ? "des taux" : "des délais"} de chaque période, non pondérée.${
+            agrege ? ` ${agrege.libelle} : ${agrege.valeur === null ? "non calculable" : formatNombreUnite(agrege.valeur, l.unite, null)} (pour information, hors critère).` : ""
+          }`,
+          { taille: 7, couleur: NEUTRES.secondaire }
+        );
+      }
+    }
+    if (portee === "frequence" && h.frequence !== null) {
+      mise.paragraphe(
+        `Fréquence minimale : ${formatTauxPct(h.frequence)} des périodes évaluées — taux atteint : ${h.tauxSatisfaction === null ? "aucun" : formatTauxPct(h.tauxSatisfaction)} (comparé sans arrondi).`,
+        { taille: 7.5 }
+      );
+    }
+  }
   if (e.critere?.type === "qualitatif") mise.paragraphe(`Réponse du décideur : ${e.reponse === "oui" ? "satisfait" : e.reponse === "non" ? "non satisfait" : "indéterminé"}`, { taille: 8 });
-  mise.paragraphe(`Statut : ${libelleStatut(e.statut)}`, { taille: 8, gras: true });
+  mise.paragraphe(`Statut du décideur : ${libelleStatut(e.statut)}`, { taille: 8, gras: true });
+  if (e.reevaluationNecessaire) mise.paragraphe("Ce statut avait été posé sur un calcul antérieur de Novanta (réévaluation signalée à la validation).", { taille: 7, couleur: NEUTRES.secondaire });
   mise.paragraphe(e.commentaire ? `Commentaire : ${e.commentaire}` : "Aucun commentaire.", { taille: 8, couleur: e.commentaire ? NEUTRES.encre : NEUTRES.secondaire });
   mise.y += 4;
   trait(doc, PAGE.marge, mise.y, DROITE, NEUTRES.bordure, 0.4);
@@ -319,7 +472,7 @@ export async function genererPdfDecision(photo: PhotographieDecision, meta: Meta
   synthese(doc, mise, photo);
 
   // Le titre de section ne reste pas seul en bas de page : il suit le premier élément.
-  mise.assurer(photo.elements[0]?.lecture.serie ? 255 : 150);
+  mise.assurer(photo.elements[0]?.lecture.serie?.historique ? 300 : photo.elements[0]?.lecture.serie ? 255 : 150);
   mise.titreSection("Éléments justificatifs");
   photo.elements.forEach((e, i) => detailElement(doc, mise, e, i + 1));
 

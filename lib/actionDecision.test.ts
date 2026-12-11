@@ -84,7 +84,7 @@ function sources(extra: Partial<SourcesDecision> = {}): SourcesDecision {
   return {
     aujourdhui: AUJOURDHUI,
     exercice: EXERCICE_PAR_DEFAUT,
-    droits: { passe: true, bfr: true, futur: true },
+    droits: { passe: true, bfr: true, futur: true, delaiClients: true, delaiFournisseurs: true },
     passe: { donnees: donnees(TRANSACTIONS), axeAConfigurer: false },
     passeErreur: null,
     futur: { resultat: projection(), soldeInitial: 40_000, dateDepart: AUJOURDHUI, horizonJours: 90, lignes: [{ libelle: "Charges fixes", nombre: 4 }], origineSolde: null },
@@ -175,7 +175,7 @@ describe("Lecture des éléments — mêmes calculs que Passé et Futur", () => 
   });
 
   test("droits de l'offre : un élément non inclus n'est jamais lu", () => {
-    const s = sources({ droits: { passe: true, bfr: false, futur: false } });
+    const s = sources({ droits: { passe: true, bfr: false, futur: false, delaiClients: false, delaiFournisseurs: false } });
     const proj = lireElement({ type: "futur_projection", cle: "rupture" }, s);
     assert.equal(proj.disponible, false);
     assert.equal(proj.valeurTexte, null);
@@ -373,7 +373,7 @@ describe("Dossier et photographie", () => {
 });
 
 describe("Articulation avec le Suivi", () => {
-  test("indicateurs réutilisables : seulement ceux du catalogue du Suivi ; un seuil n'est pas un objectif", () => {
+  test("indicateurs réutilisables : catalogue commun (coûts compris), sans doublon ; un seuil n'est pas un objectif", () => {
     const prep = preparationSuivi(
       {
         elements: [
@@ -387,7 +387,7 @@ describe("Articulation avec le Suivi", () => {
       },
       true
     );
-    assert.deepEqual(prep.indicateurs, ["taux_marge_contributive", "encaissements", "bfr"]);
+    assert.deepEqual(prep.indicateurs, ["couts_directs", "taux_marge_contributive", "encaissements", "bfr"]);
     assert.deepEqual(prep.seuils, { taux_marge_contributive: { operateur: ">=", seuil: 25 } });
     assert.equal(prep.titre, "Restaurer");
   });
