@@ -1236,12 +1236,24 @@ export function evaluerElement(critere: Critere | null, reponse: ReponseCritere 
   return { resultat: h.resultat, raison: h.raison, cause, historique: h };
 }
 
-/** La cause la plus fréquente parmi les périodes sans valeur (affichée, jamais devinée). */
-function causeDominante(points: PointSerieLecture[]): CauseIndisponibilite | null {
+/**
+ * Cause principale parmi les périodes sans valeur (affichée, jamais devinée) : celle de la période
+ * sélectionnée quand elle-même manque ; sinon la plus fréquente, la plus récente en cas d'égalité.
+ */
+export function causeDominante(points: PointSerieLecture[]): CauseIndisponibilite | null {
+  const n = points.length;
+  const indexSelection = points.findIndex((p) => p.selectionnee === true);
+  const selection = points[indexSelection >= 0 ? indexSelection : n - 1];
+  if (selection && selection.valeur === null) return selection.cause ?? "erreur";
   const compte = new Map<CauseIndisponibilite, number>();
-  for (const p of points) if (p.valeur === null) compte.set(p.cause ?? "erreur", (compte.get(p.cause ?? "erreur") ?? 0) + 1);
   let meilleure: CauseIndisponibilite | null = null;
-  for (const [c, n] of compte) if (meilleure === null || n > compte.get(meilleure)!) meilleure = c;
+  for (let i = n - 1; i >= 0; i--) {
+    const p = points[i];
+    if (p.valeur !== null) continue;
+    const c = p.cause ?? "erreur";
+    compte.set(c, (compte.get(c) ?? 0) + 1);
+    if (meilleure === null || compte.get(c)! > compte.get(meilleure)!) meilleure = c;
+  }
   return meilleure;
 }
 

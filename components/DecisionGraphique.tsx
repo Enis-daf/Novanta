@@ -127,9 +127,6 @@ export function GraphiqueHistorique({ serie, evaluation = null }: { serie: Serie
             const selection = p.selectionnee === true || (p.selectionnee === undefined && i === n - 1);
             const haut = p.valeur === null ? y0 - 6 : Math.min(y(p.valeur), y0);
             const hauteur = p.valeur === null ? 6 : Math.max(1, Math.abs(y(p.valeur) - y0));
-            const etiquette = p.valeur === null ? "n.é." : etiquetteCompacte(p.valeur, unite);
-            const negatif = p.valeur !== null && p.valeur < 0;
-            const yEtiquette = negatif ? haut + hauteur + 4 : haut - 4;
             const libelleAria = `${p.libelle} : ${p.valeur === null ? `non évaluable${p.raison ? ` — ${p.raison}` : ""}` : formatNombreUnite(p.valeur, unite, null)}${r && r !== "non_evaluable" ? ` — ${LIBELLES_RESULTAT_PERIODE[r].toLowerCase()}` : ""}${selection ? " — période sélectionnée" : ""}`;
             return (
               <g
@@ -149,23 +146,6 @@ export function GraphiqueHistorique({ serie, evaluation = null }: { serie: Serie
                   <rect x={xb} y={haut} width={largeurBarre} height={hauteur} className={classeBarre(i)} />
                 )}
                 {selection && <rect x={xb - 3} y={Math.min(haut, y0) - 3} width={largeurBarre + 6} height={hauteur + 6} className="decision-histo__selection" />}
-                {valeursVisibles &&
-                  (etiquettesVerticales ? (
-                    <text
-                      x={xCentre(i)}
-                      y={yEtiquette}
-                      transform={`rotate(-90 ${xCentre(i)} ${yEtiquette})`}
-                      textAnchor={negatif ? "end" : "start"}
-                      dominantBaseline="central"
-                      className="decision-histo__valeur"
-                    >
-                      {etiquette}
-                    </text>
-                  ) : (
-                    <text x={xCentre(i)} y={negatif ? yEtiquette + 9 : yEtiquette} textAnchor="middle" className="decision-histo__valeur">
-                      {etiquette}
-                    </text>
-                  ))}
                 {libelleAxeVisible(i) && (
                   <text x={xCentre(i)} y={H - 5} textAnchor="middle" className={`decision-histo__axe${selection ? " decision-histo__axe--selection" : ""}`}>
                     {p.court ?? p.libelle}
@@ -176,6 +156,35 @@ export function GraphiqueHistorique({ serie, evaluation = null }: { serie: Serie
           })}
           {evaluation && <line x1={0} x2={largeur} y1={y(evaluation.seuil)} y2={y(evaluation.seuil)} className="decision-histo__seuil" />}
           {moyenneTracee !== null && <line x1={0} x2={largeur} y1={y(moyenneTracee)} y2={y(moyenneTracee)} className="decision-histo__moyenne" />}
+          {/* Étiquettes en dernier, détourées sur le fond : seuil et moyenne passent dessous, jamais à travers. */}
+          {valeursVisibles &&
+            points.map((p, i) => {
+              const haut = p.valeur === null ? y0 - 6 : Math.min(y(p.valeur), y0);
+              const hauteur = p.valeur === null ? 6 : Math.max(1, Math.abs(y(p.valeur) - y0));
+              const etiquette = p.valeur === null ? "n.é." : etiquetteCompacte(p.valeur, unite);
+              const negatif = p.valeur !== null && p.valeur < 0;
+              const selection = p.selectionnee === true || (p.selectionnee === undefined && i === n - 1);
+              // Au-dessus de l'encadré de la période sélectionnée, jamais dedans.
+              const ecart = selection ? 8 : 4;
+              const yEtiquette = negatif ? haut + hauteur + ecart : haut - ecart;
+              return etiquettesVerticales ? (
+                <text
+                  key={i}
+                  x={xCentre(i)}
+                  y={yEtiquette}
+                  transform={`rotate(-90 ${xCentre(i)} ${yEtiquette})`}
+                  textAnchor={negatif ? "end" : "start"}
+                  dominantBaseline="central"
+                  className="decision-histo__valeur"
+                >
+                  {etiquette}
+                </text>
+              ) : (
+                <text key={i} x={xCentre(i)} y={negatif ? yEtiquette + 9 : yEtiquette} textAnchor="middle" className="decision-histo__valeur">
+                  {etiquette}
+                </text>
+              );
+            })}
         </svg>
         {infobulle && survol !== null && (
           <div

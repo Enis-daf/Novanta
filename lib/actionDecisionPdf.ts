@@ -175,9 +175,12 @@ function graphiqueHistorique(doc: jsPDF, serie: SerieLecture, evaluation: Evalua
   const max = Math.max(...repere);
   const min = Math.min(...repere);
   const etendue = max - min || 1;
-  const yDe = (v: number) => y + ((max - v) / etendue) * h;
+  // Place réservée sous une barre négative pour son étiquette : jamais sur les libellés d'axe.
+  const hTrace = min < 0 ? h - 7 : h;
+  const yDe = (v: number) => y + ((max - v) / etendue) * hTrace;
   const zero = yDe(0);
   trait(doc, x, zero, x + l, NEUTRES.secondaire, 0.4);
+  const etiquettes: { texte: string; x: number; y: number }[] = [];
   const pas = l / n;
   const largeurBarre = Math.min(24, Math.max(3, pas * 0.56));
   const etiquette = (v: number) => (serie.unite === "eur" ? formatKiloEuros(v, Math.abs(v) < 10_000 ? 1 : 0) : formatNombreUnite(v, serie.unite, null));
@@ -196,7 +199,7 @@ function graphiqueHistorique(doc: jsPDF, serie: SerieLecture, evaluation: Evalua
       doc.setLineDashPattern([], 0);
       doc.setFont(POLICE, "normal");
       doc.setFontSize(5.5);
-      ecrire(doc, "n.é.", cx - doc.getTextWidth("n.é.") / 2, haut - 3, { taille: 5.5, couleur: NEUTRES.secondaire });
+      ecrire(doc, "n.é.", cx - doc.getTextWidth("n.é.") / 2, haut - (selection ? 5 : 3), { taille: 5.5, couleur: NEUTRES.secondaire });
     } else {
       haut = Math.min(yDe(p.valeur), zero);
       hauteur = Math.max(0.6, Math.abs(yDe(p.valeur) - zero));
@@ -206,8 +209,9 @@ function graphiqueHistorique(doc: jsPDF, serie: SerieLecture, evaluation: Evalua
       doc.setFont(POLICE, "normal");
       doc.setFontSize(5.5);
       const lt = doc.getTextWidth(textePolice(texte));
-      const yTexte = p.valeur < 0 ? haut + hauteur + 6 : haut - 2.5;
-      ecrire(doc, texte, cx - lt / 2, yTexte, { taille: 5.5 });
+      const ecart = selection ? 2 : 0;
+      const yTexte = p.valeur < 0 ? haut + hauteur + 6 + ecart : haut - 2.5 - ecart;
+      etiquettes.push({ texte, x: cx - lt / 2, y: yTexte });
     }
     if (selection) {
       doc.setDrawColor(NEUTRES.encre);
@@ -238,6 +242,15 @@ function graphiqueHistorique(doc: jsPDF, serie: SerieLecture, evaluation: Evalua
     let yMoyenne = yDe(moyenne);
     if (ySeuil !== null && Math.abs(yMoyenne - ySeuil) < 8) yMoyenne = yMoyenne <= ySeuil ? ySeuil - 8 : ySeuil + 8;
     ligneHorizontale(moyenne, [0.6, 1.6], `Moy. ${etiquette(moyenne)}`, yMoyenne);
+  }
+  // Valeurs en dernier, sur un fond blanc : seuil et moyenne passent dessous, jamais à travers.
+  doc.setFont(POLICE, "normal");
+  doc.setFontSize(5.5);
+  for (const e of etiquettes) {
+    const lt = doc.getTextWidth(textePolice(e.texte));
+    doc.setFillColor("#ffffff");
+    doc.rect(e.x - 0.8, e.y - 4.4, lt + 1.6, 5.6, "F");
+    ecrire(doc, e.texte, e.x, e.y, { taille: 5.5 });
   }
 }
 

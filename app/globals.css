@@ -7661,6 +7661,12 @@ button.passe-cible--lien:focus-visible,
   font-size: 10px;
   fill: var(--couleur-texte);
   font-variant-numeric: tabular-nums;
+  /* Détourage sur le fond : une ligne de seuil ou de moyenne ne traverse jamais une étiquette. */
+  paint-order: stroke;
+  stroke: var(--couleur-fond);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
 }
 
 .decision-histo__axe {

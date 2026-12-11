@@ -1,6 +1,7 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import {
+  causeDominante,
   besoinsDuDossier,
   CLES_LIGNES_PNL,
   Critere,
@@ -314,6 +315,14 @@ describe("5. Opérateurs, valeurs limites et unités", () => {
 // --- 6. Données manquantes ----------------------------------------------------------------------------
 
 describe("6. Données manquantes : la vraie cause, jamais 0", () => {
+  test("cause principale : celle de la période sélectionnée quand elle manque, sinon la plus fréquente (la plus récente à égalité)", () => {
+    const pt = (valeur: number | null, cause?: "aucune_donnee" | "denominateur_nul", selectionnee?: boolean) => ({ libelle: "p", valeur, cause, selectionnee });
+    assert.equal(causeDominante([pt(1), pt(null, "denominateur_nul"), pt(null, "aucune_donnee", true)]), "aucune_donnee");
+    assert.equal(causeDominante([pt(null, "aucune_donnee"), pt(null, "denominateur_nul"), pt(1, undefined, true)]), "denominateur_nul");
+    assert.equal(causeDominante([pt(null, "aucune_donnee"), pt(null, "aucune_donnee"), pt(null, "denominateur_nul"), pt(1, undefined, true)]), "aucune_donnee");
+    assert.equal(causeDominante([pt(1), pt(2, undefined, true)]), null);
+  });
+
   test("cas « marge brute ≥ 70 % non évaluable » : mois sans transaction = aucune donnée, pas un dénominateur nul", () => {
     // Données jusqu'en septembre seulement ; novembre (mois sélectionné) n'a aucune transaction.
     const d = donnees(DOUZE_MOIS.filter((t) => t.transactionDate < "2026-10-01"));
@@ -599,12 +608,14 @@ describe("10. PDF : historique, objectifs et décomptes figés, lisibles sans in
     const { readFile, writeFile } = await import("node:fs/promises");
     const path = await import("node:path");
     const { genererPdfDecision } = await import("./actionDecisionPdf");
-    const d = donnees(DOUZE_MOIS.filter((t) => t.transactionDate < "2026-10-01"));
+    // Un mois d'EBITDA négatif (mai) : son étiquette s'écrit sous la barre, jamais sur l'axe.
+    const d = donnees([...DOUZE_MOIS.filter((t) => t.transactionDate < "2026-10-01"), ...mois("2026-05", 0, 120_000)]);
     const s = sources(d);
     const elements: ElementDossier[] = [
       element("a", pnl("taux_marge_brute"), { critere: seuil(">=", 70, "frequence", 80), statut: "non_concluant", commentaire: "Deux mois sans données." }),
       element("b", pnl("taux_marge_brute", "2026-07-01", "quarter"), { critere: seuil(">=", 70, "moyenne"), statut: "valide" }),
       element("c", pnl("encaissements"), { critere: seuil(">=", 90_000, "chaque") }),
+      element("d", pnl("ebitda"), { critere: seuil(">", 0, "frequence", 75) }),
     ];
     const photo = photographierDecision(
       { version: 1, elements, decision: { retenue: "Relever les prix", changement: "", justification: "Marge sous tension.", reserves: "" } },
