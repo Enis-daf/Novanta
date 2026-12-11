@@ -1,5 +1,6 @@
 "use client";
 
+import { donneesFuturPnl } from "@/lib/pnlHybride";
 import { useEffect, useMemo, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
@@ -21,6 +22,7 @@ import BandeauPeriodeFiltre from "@/components/BandeauPeriodeFiltre";
 import ControleMensuel from "@/components/ControleMensuel";
 import FiabiliteProjection from "@/components/FiabiliteProjection";
 import PrevisionProbabiliste from "@/components/PrevisionProbabiliste";
+import StrategieVue from "@/components/StrategieVue";
 import LoginForm from "@/components/LoginForm";
 import IconTelechargement from "@/components/IconTelechargement";
 import EnTeteCockpit from "@/components/EnTeteCockpit";
@@ -50,7 +52,9 @@ import {
   PropositionFusion,
 } from "@/lib/doublonsFactures";
 import DoublonsFactures from "@/components/DoublonsFactures";
-import { calculerProjectionCash } from "@/lib/cash-engine";
+import { calculerProjectionCash, listerFluxProjetes } from "@/lib/cash-engine";
+import { FRONTIERE_TACTIQUE_JOURS } from "@/lib/strategieConsolidation";
+import type { ModeleStrategique } from "@/lib/strategieMoteur";
 import { estFactureMasquee, reglementReelARecuperer, todayISO } from "@/lib/dates";
 import { calculerSyntheseMensuelle } from "@/lib/syntheseMensuelle";
 import { calculerControleMensuel } from "@/lib/controleMensuel";
@@ -261,12 +265,21 @@ export default function Home() {
   // Correspondance catégorie -> étage P&L partagée avec Passé, lisible sans le module Passé.
   const [correspondancePnl, setCorrespondancePnl] = useState<CorrespondanceFutur>(CORRESPONDANCE_VIDE);
   // Onglets de Futur : le cockpit opérationnel, et la fiabilité de la projection (contrôles).
-  const [ongletFutur, setOngletFutur] = useState<"flux" | "fiabilite" | "risque">("flux");
+  const [ongletFutur, setOngletFutur] = useState<"flux" | "fiabilite" | "risque" | "strategique">("flux");
   // Prévision probabiliste (offre Pilotage) : null tant que l'offre n'est pas lue. Ne règle que
   // l'affichage de l'onglet ; l'API /api/futur/probabiliste revérifie l'offre à chaque appel.
   const [droitsRisque, setDroitsRisque] = useState<{ autorise: boolean; offre: Offre } | null>(
     !supabaseConfigured ? { autorise: false, offre: "steering" } : null
   );
+  // Scénarios stratégiques (offre Pilotage) : null tant que l'offre n'est pas lue. Ne règle que
+  // l'affichage ; l'API /api/strategique revérifie l'offre à chaque appel.
+  const [droitsStrategie, setDroitsStrategie] = useState<{ autorise: boolean; offre: Offre } | null>(
+    !supabaseConfigured ? { autorise: false, offre: "steering" } : null
+  );
+  // Activité actuelle et scénarios du Long terme : lus seulement avec l'offre. Ils n'entrent jamais
+  // dans le cockpit (jusqu'à J+180, Futur représente toute la trésorerie prospective).
+  const [modelesStrategiques, setModelesStrategiques] = useState<ModeleStrategique[]>([]);
+  const [versionStrategie, setVersionStrategie] = useState(0);
   // Échec d'enregistrement d'un étage P&L, par tableau (le classement précédent reste affiché).
   const [erreursEtage, setErreursEtage] = useState<Partial<Record<TableDepense, string>>>({});
 
@@ -488,6 +501,7 @@ export default function Home() {
         return;
       }
       setDroitsRisque({ autorise: droits.capacites.canViewProbabilisticForecast, offre: droits.offreEffective });
+      setDroitsStrategie({ autorise: droits.capacites.canViewStrategicScenarios, offre: droits.offreEffective });
       setEtatAcces("autorise");
 
       const donnees = await chargerOuInitialiserDonnees(company.id);
@@ -561,6 +575,61 @@ export default function Home() {
     [liensRapprochement, chargesFixes, facturesFournisseurs, dateDepart, horizonJours]
   );
   const remplacements = resolutionRapprochement.remplacements;
+
+  // Scénarios stratégiques : jamais demandés hors Pilotage (le serveur refuserait de toute façon).
+  useEffect(() => {
+    if (!droitsStrategie?.autorise || !session?.access_token) {
+      setModelesStrategiques([]);
+      return;
+    }
+    let annule = false;
+    fetch("/api/strategique", { headers: { Authorization: `Bearer ${session.access_token}` }, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { modeles: [] }))
+      .then((corps: { modeles?: ModeleStrategique[] }) => {
+        if (!annule) setModelesStrategiques(Array.isArray(corps.modeles) ? corps.modeles : []);
+      })
+      .catch((erreur) => {
+        console.error("Scénarios Long terme illisibles :", erreur);
+        if (!annule) setModelesStrategiques([]);
+      });
+    return () => {
+      annule = true;
+    };
+  }, [droitsStrategie?.autorise, session?.access_token, versionStrategie]);
+
+  // Charges fixes et rentrées régulières : point de départ de l'Activité actuelle du Long terme
+  // (reprise, jamais liaison — voir lib/strategieImportFutur.ts).
+  const donneesFuturStrategie = useMemo(() => ({ chargesFixes, rentreesRegulieres }), [chargesFixes, rentreesRegulieres]);
+
+  // Flux de Futur sur la fenêtre tactique canonique (J0 → J+180), quel que soit l'horizon affiché :
+  // base de la projection stratégique jusqu'à la frontière. Calculé seulement avec l'offre.
+  const fluxTactiquesStrategie = useMemo(() => {
+    if (!droitsStrategie?.autorise) return [];
+    const fin = ajouterJours(parseDateISO(dateDepart), FRONTIERE_TACTIQUE_JOURS);
+    return listerFluxProjetes({
+      facturesClients,
+      facturesFournisseurs,
+      chargesFixes,
+      autresDepenses,
+      financements,
+      rentreesRegulieres,
+      facturesPrevisionnelles,
+      dateDepart,
+      horizonJours: FRONTIERE_TACTIQUE_JOURS,
+      remplacements: resoudreRemplacements(liensRapprochement, chargesFixes, facturesFournisseurs, fin).remplacements,
+    });
+  }, [droitsStrategie?.autorise, facturesClients, facturesFournisseurs, chargesFixes, autresDepenses, financements, rentreesRegulieres, facturesPrevisionnelles, dateDepart, liensRapprochement]);
+
+  // P&L continu du Long terme (lib/pnlHybride.ts) : charges et prévisionnelles de Futur pour les mois
+  // restant à courir de l'année en cours, classées par étage. Restitution seulement : la trésorerie
+  // continue d'utiliser fluxTactiquesStrategie tel quel.
+  const futurPnlStrategie = useMemo(
+    () =>
+      droitsStrategie?.autorise
+        ? donneesFuturPnl({ dateDepart, flux: fluxTactiquesStrategie, facturesFournisseurs, chargesFixes, autresDepenses, facturesPrevisionnelles, correspondance: correspondancePnl })
+        : null,
+    [droitsStrategie?.autorise, dateDepart, fluxTactiquesStrategie, facturesFournisseurs, chargesFixes, autresDepenses, facturesPrevisionnelles, correspondancePnl]
+  );
 
   const resultat = useMemo(
     () =>
@@ -1946,6 +2015,7 @@ export default function Home() {
               { cle: "flux", libelle: "Flux de tréso" },
               { cle: "fiabilite", libelle: "Fiabilité de la projection" },
               { cle: "risque", libelle: "Perspectives pondérées" },
+              { cle: "strategique", libelle: "Long terme" },
             ] as const
           ).map((onglet) => (
             <button
@@ -2226,6 +2296,31 @@ export default function Home() {
             capacite="canViewProbabilisticForecast"
             fonctionnalite="La vue « Perspectives pondérées »"
             offreActuelle={droitsRisque.offre}
+          />
+        ) : null}
+      </section>
+
+      {/* Long terme : Activité actuelle et scénarios à 1 / 3 / 5 ans, offre Pilotage. Hors Pilotage,
+          rien n'est demandé au serveur : l'onglet nomme l'offre nécessaire. */}
+      <section className="onglet-fiabilite" hidden={ongletFutur !== "strategique"} aria-label="Long terme">
+        {!supabaseConfigured ? (
+          <p className="fiabilite-note">Les scénarios du Long terme sont enregistrés par le serveur : configurez Supabase pour les utiliser.</p>
+        ) : droitsStrategie?.autorise ? (
+          <StrategieVue
+            accessToken={session?.access_token ?? null}
+            soldeInitial={soldeInitial}
+            dateDepart={dateDepart}
+            fluxTactiques={fluxTactiquesStrategie}
+            modeles={modelesStrategiques}
+            futur={donneesFuturStrategie}
+            futurPnl={futurPnlStrategie}
+            onModelesModifies={() => setVersionStrategie((v) => v + 1)}
+          />
+        ) : droitsStrategie ? (
+          <OffreVerrouillee
+            capacite="canViewStrategicScenarios"
+            fonctionnalite="La vue « Long terme »"
+            offreActuelle={droitsStrategie.offre}
           />
         ) : null}
       </section>
