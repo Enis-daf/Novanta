@@ -1,6 +1,6 @@
 import { validerModele } from "./strategieApi";
 import type { CleOrigine } from "./strategieImportFutur";
-import { cibleDe, estLigneCa, LigneStrategique, ModeleStrategique } from "./strategieMoteur";
+import { cibleDe, estLigneCa, LigneStrategique, ModeleStrategique, moisEffet } from "./strategieMoteur";
 
 // Déplacement de lignes entre modèles du Long terme (Activité actuelle ↔ scénarios, scénario ↔
 // scénario). Fonctions pures, partagées par l'écran (aperçu) et l'API (seule à écrire).
@@ -123,6 +123,25 @@ function convertir(ligne: LigneStrategique, source: ModeleStrategique, destinati
  * Analyse et prépare le déplacement de `ids` (lignes de `sourceId`) vers `destinationId`, sur les
  * modèles tels qu'enregistrés. Aucun effet de bord.
  */
+/**
+ * Prise d'effet d'une ligne déplacée : celle qu'elle avait (scénario ou ligne) est conservée en
+ * propre si elle est plus tardive que celle du scénario d'arrivée, sinon elle hérite de ce dernier.
+ * Vers la Situation de base : plus de date (jamais datée) — signalé.
+ */
+function dateEffetArrivee(ligne: LigneStrategique, source: ModeleStrategique, destination: ModeleStrategique, avertissements: string[]): string | null {
+  const mois = moisEffet(source, ligne);
+  if (destination.type === "activite") {
+    if (mois) avertissements.push(`${nomLigne(ligne)} : sa prise d'effet (${mois.slice(5, 7)}/${mois.slice(0, 4)}) ne s'applique pas dans l'Activité actuelle.`);
+    return null;
+  }
+  const arrivee = moisEffet(destination, null);
+  if (!mois || (arrivee && mois <= arrivee)) {
+    if (arrivee && mois !== arrivee) avertissements.push(`${nomLigne(ligne)} : prend effet en ${arrivee.slice(5, 7)}/${arrivee.slice(0, 4)}, comme ${nomModele(destination)}.`);
+    return null;
+  }
+  return `${mois}-01`;
+}
+
 export function analyserTransfert(modeles: ModeleStrategique[], sourceId: string, destinationId: string, ids: string[]): AnalyseTransfert {
   const vide: AnalyseTransfert = { proposees: [], blocages: [], avertissements: [], resultat: null };
   const source = modeles.find((m) => m.id === sourceId);
@@ -189,7 +208,7 @@ export function analyserTransfert(modeles: ModeleStrategique[], sourceId: string
   for (const l of deplacees) {
     const c = convertir(l, source, destination, activite);
     if ("blocage" in c) blocages.push(c.blocage);
-    else arrivees.push(c.ligne);
+    else arrivees.push({ ...c.ligne, dateEffet: dateEffetArrivee(l, source, destination, avertissements) });
   }
 
   // 6. Référence Futur : une source reprise n'est jamais recréée d'office dans l'Activité actuelle.

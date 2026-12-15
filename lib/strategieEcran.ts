@@ -109,3 +109,26 @@ export function nouveauModele(type: ModeleStrategique["type"], position: number)
 export function nouvelEmprunt(dateDepart: string) {
   return { id: identifiant(), libelle: "", montant: 0, dateVersement: dateDebutParDefaut(dateDepart), tauxAnnuel: 0, dureeMois: 60, differeMois: 0 };
 }
+
+/**
+ * Scénario : conséquence du choix « nouvelle » / « modifier » sur les dépendances, affichée dès la
+ * création de la ligne (cas « Victoire du RN », 2026-12-15 : une baisse saisie en nouvelle source ne
+ * touchait pas les COGS calculés sur le CA visé).
+ */
+export function explicationIntention(depense: boolean, modifier: boolean): string {
+  if (depense)
+    return modifier
+      ? "Modifier une dépense existante : la variation est rattachée à la dépense choisie. Les lignes calculées sur elle qui suivent les modifications des scénarios (charges sociales, TVA…) sont recalculées ; celles dont le suivi est désactivé ne bougent pas."
+      : "Nouvelle dépense : une charge distincte. Les dépenses existantes, et les lignes calculées sur elles (charges sociales, TVA…), ne changent pas.";
+  return modifier
+    ? "Modifier un CA existant : la variation est rattachée au CA choisi. Les lignes calculées sur lui qui suivent les modifications des scénarios (COGS, CA récurrent, BFR, TVA…) sont recalculées ; celles dont le suivi est désactivé ne bougent pas."
+    : "Nouvelle source de CA : un CA distinct, compté dans le CA total. Les CA existants, et les lignes calculées sur eux (COGS, CA récurrent, BFR sur une ligne…), ne changent pas.";
+}
+
+/** Date de prise d'effet d'un scénario : ce qu'elle fait et ne fait pas. */
+export function explicationDateEffet(dateEffet: string | null): string {
+  const independante = "Indépendante de l'activation, de la création du scénario et des dates de démarrage de ses lignes ; la Situation de base n'est jamais modifiée.";
+  return dateEffet
+    ? `Aucun effet du scénario avant ${libelleMois(dateEffet.slice(0, 7))} : à partir de ce mois, ses lignes s'appliquent aux montants mensuels projetés (saisonnalité comprise). ${independante}`
+    : `Effet dès le début de la période modélisée. ${independante}`;
+}

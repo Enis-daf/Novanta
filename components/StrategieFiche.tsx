@@ -39,8 +39,9 @@ import {
   type DonneesFutur,
 } from "@/lib/strategieImportFutur";
 import { analyserTransfert, selectionInitiale } from "@/lib/strategieTransfert";
+import { alerteIntention, conversionEnModification } from "@/lib/strategieIntention";
 import { filtrerLignes, libelleResultats, lignesMaintenues, rubriqueRepliee } from "@/lib/strategieRecherche";
-import { anneesSaisie, AVERTISSEMENT_ACTIVITE, EXPLICATION_SCENARIO, explicationCalculee, libelleMois, nouvelEmprunt, nouvelleLigne } from "@/lib/strategieEcran";
+import { anneesSaisie, AVERTISSEMENT_ACTIVITE, EXPLICATION_SCENARIO, explicationCalculee, explicationDateEffet, explicationIntention, libelleMois, nouvelEmprunt, nouvelleLigne } from "@/lib/strategieEcran";
 
 interface StrategieFicheProps {
   accessToken: string | null;
@@ -126,6 +127,7 @@ export default function StrategieFiche(props: StrategieFicheProps) {
   const [remplacement, setRemplacement] = useState<{ ligneId: string; message: string; appliquer: () => void } | null>(null);
   // Rubriques Entrées / Sorties repliées : purement visuel (le contenu reste monté, rien ne change).
   const [replies, setReplies] = useState<Set<DirectionLigne>>(new Set());
+  const [dateLigneOuverte, setDateLigneOuverte] = useState<Set<string>>(new Set());
   // Recherche dans les Entrées et Sorties : filtre STRICTEMENT visuel (lib/strategieRecherche.ts).
   // Le modèle complet reste la seule source du calcul, de l'enregistrement et de l'export ; les
   // lignes masquées restent montées (aucune saisie perdue). Pendant une recherche, le repliement
@@ -645,9 +647,6 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         ) : (
           <p className="fiabilite-note">{explicationCalculee({ ...ligne, repartition }, libelleBase(ligne))}</p>
         )}
-        {estScenario && estLigneCa(ligne) && ligne.sources?.perimetre === "activite" && (
-          <p className="fiabilite-note">Nouvelle source calculée sur le CA de l&apos;Activité actuelle : elle ne le modifie pas. Pour le modifier, choisissez « Modifier un CA existant ».</p>
-        )}
       </>
     );
   };
@@ -993,6 +992,103 @@ export default function StrategieFiche(props: StrategieFicheProps) {
     );
   };
 
+  // Date de prise d'effet (mois) : deux sélecteurs, même gabarit que les autres champs. null = dès le
+  // début de la période modélisée. `min` : prise d'effet du scénario (une ligne ne peut que retarder).
+  const champMoisEffet = (libelle: string, valeur: string | null, min: string | null, onChange: (v: string | null) => void) => {
+    const annee = valeur?.slice(0, 4) ?? "";
+    const mois = valeur?.slice(5, 7) ?? "";
+    // Avec `min` (ligne) : seule une date STRICTEMENT postérieure a un sens (égale = héritée).
+    const moisApres = (d: string) => {
+      const [a, m] = d.split("-").map(Number);
+      return m === 12 ? `${a + 1}-01-01` : `${a}-${String(m + 1).padStart(2, "0")}-01`;
+    };
+    const plancher = min ? moisApres(min) : null;
+    const anneesPossibles = annees.filter((a) => !plancher || a >= Number(plancher.slice(0, 4)));
+    const changer = (a: string, m: string) => {
+      if (!a) return onChange(null);
+      let date = `${a}-${m || "01"}-01`;
+      if (plancher && date < plancher) date = plancher.startsWith(a) ? plancher : `${a}-01-01`;
+      onChange(date);
+    };
+    return (
+      <div className="strategie-champ strategie-effet">
+        <span>{libelle}</span>
+        <div className="strategie-effet__choix">
+          <select value={annee} aria-label={`${libelle} : année`} onChange={(e) => changer(e.target.value, mois)}>
+            <option value="">{min ? "Celle du scénario" : "Dès le début de la période"}</option>
+            {anneesPossibles.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </select>
+          {annee && (
+            <select value={mois} aria-label={`${libelle} : mois`} onChange={(e) => changer(annee, e.target.value)}>
+              {Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, "0")).map((m) => (
+                <option key={m} value={m} disabled={!!plancher && `${annee}-${m}-01` < plancher}>
+                  {libelleMois(`${annee}-${m}`).replace(/ \d{4}$/, "")}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Garde-fou « Nouvelle source / Nouvelle dépense » calculée sur une ligne existante de la Situation
+  // de base (lib/strategieIntention.ts). Rien n'est converti sans clic ; rien d'office à l'enregistrement.
+  const gardeFouIntention = (ligne: LigneStrategique) => {
+    const alerte = alerteIntention(ligne, activite);
+    if (!alerte) return null;
+    const conversion = conversionEnModification(ligne, activite);
+    const noms = (lignes: LigneStrategique[]) => lignes.map((l) => `« ${libelleLigne(l)} »`).join(", ");
+    const visees = alerte.caTotal ? "le CA total de référence" : noms(alerte.visees);
+    const dependantes = [...alerte.suivent, ...alerte.nonSuivies];
+    const action = alerte.depense ? "Modifier une dépense existante" : "Modifier un CA existant";
+    return (
+      <div className="fiabilite-alerte strategie-intention" role="status">
+        <p>
+          <strong>Cette ligne ne modifie pas {visees}.</strong>{" "}
+          {alerte.depense
+            ? `En « Nouvelle dépense », elle s'ajoute comme une charge distincte, calculée sur ${visees} : la dépense existante elle-même reste inchangée.`
+            : `En « Nouvelle source de CA », elle s'ajoute au CA total comme un CA distinct (ici négatif) : ${visees} ${alerte.caTotal || alerte.visees.length === 1 ? "reste" : "restent"} inchangé${alerte.caTotal || alerte.visees.length === 1 ? "" : "s"}.`}{" "}
+          {dependantes.length > 0 || alerte.bfrSuit
+            ? `Les lignes calculées sur ${alerte.caTotal ? "les lignes de CA" : visees} lisent ${alerte.caTotal || alerte.visees.length === 1 ? "cette ligne" : "ces lignes"}, pas la vôtre : ${[dependantes.length > 0 ? noms(dependantes) : "", alerte.bfrSuit ? "le BFR" : ""].filter(Boolean).join(", ")} ne ${alerte.depense ? "suivent" : "baissent"} donc pas.`
+            : ""}
+          {alerte.surCaTotal.length > 0 && ` Seules les lignes calculées sur le CA total la prennent en compte (${noms(alerte.surCaTotal)}).`}
+        </p>
+        <p>
+          {`Si elle traduit une ${alerte.depense ? "variation" : "baisse"} de ${visees}, convertissez-la en « ${action} » : la variation sera rattachée à ${alerte.caTotal || alerte.visees.length === 1 ? "cette ligne" : "ces lignes"}`}
+          {alerte.suivent.length > 0 || alerte.bfrSuit
+            ? ` et suivie par les lignes qui suivent les modifications des scénarios (${[alerte.suivent.length > 0 ? noms(alerte.suivent) : "", alerte.bfrSuit ? "le BFR" : ""].filter(Boolean).join(", ")}).`
+            : "."}
+          {alerte.nonSuivies.length > 0 && ` Suivi des scénarios désactivé, inchangées dans tous les cas : ${noms(alerte.nonSuivies)}.`}
+        </p>
+        {conversion.ok ? (
+          <>
+            {conversion.abandonnes.length > 0 && (
+              <>
+                <p>Non repris à la conversion :</p>
+                <ul>
+                  {conversion.abandonnes.map((a) => (
+                    <li key={a}>{a}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <p className="fiabilite-note">Conservés : libellé, base, coefficient{ligne.dateEffet ? ", date de prise d'effet" : ""}, répartition variable, références. Rien n&apos;est enregistré avant « Enregistrer ».</p>
+            <button type="button" className="btn-secondaire" onClick={() => majLigne(ligne.id, conversion.ligne)}>
+              Convertir en « {action} »
+            </button>
+          </>
+        ) : (
+          <p>Conversion impossible : {conversion.raison}</p>
+        )}
+      </div>
+    );
+  };
+
   // `masquee` : hors des résultats d'une recherche — la ligne reste montée (saisie conservée).
   const editeurLigne = (ligne: LigneStrategique, masquee = false) => {
     const intentionVisible = estScenario && (ligne.direction === "sortie" || ligne.nature !== "autre");
@@ -1026,6 +1122,8 @@ export default function StrategieFiche(props: StrategieFicheProps) {
           ))}
         </div>
       )}
+      {intentionVisible && <p className="fiabilite-note">{explicationIntention(ligne.direction === "sortie", !!cible)}</p>}
+      {estScenario && !cible && gardeFouIntention(ligne)}
       <div className="strategie-ligne__tete">
         <input
           id={`ligne-${ligne.id}`}
@@ -1072,6 +1170,11 @@ export default function StrategieFiche(props: StrategieFicheProps) {
             <option value="ponctuel">Ponctuelle</option>
           </select>
         )}
+        {estScenario && !ligne.dateEffet && !dateLigneOuverte.has(ligne.id) && (
+          <button type="button" className="strategie-lien" onClick={() => setDateLigneOuverte((x) => new Set(x).add(ligne.id))}>
+            Date propre…
+          </button>
+        )}
         {deplacable(ligne) && (
           <button type="button" className="strategie-lien" aria-expanded={deplacement?.ligneId === ligne.id} onClick={() => ouvrirDeplacement(ligne)}>
             Déplacer vers…
@@ -1082,6 +1185,20 @@ export default function StrategieFiche(props: StrategieFicheProps) {
         </button>
       </div>
       {deplacement?.ligneId === ligne.id && panneauDeplacement(ligne)}
+      {estScenario && (ligne.dateEffet || dateLigneOuverte.has(ligne.id)) && (
+        <div className="strategie-ligne__options">
+          {champMoisEffet("Prise d'effet de la ligne", ligne.dateEffet ?? null, modele.dateEffet ?? null, (dateEffet) => {
+            majLigne(ligne.id, { dateEffet: dateEffet && modele.dateEffet && dateEffet <= modele.dateEffet ? null : dateEffet });
+            if (!dateEffet)
+              setDateLigneOuverte((x) => {
+                const n = new Set(x);
+                n.delete(ligne.id);
+                return n;
+              });
+          })}
+          <p className="fiabilite-note">Retarde la prise d&apos;effet du scénario pour cette ligne seulement ; jamais avant elle.</p>
+        </div>
+      )}
 
       {cible && editeurModification(ligne, cible)}
 
@@ -1339,8 +1456,17 @@ export default function StrategieFiche(props: StrategieFicheProps) {
               <label className="strategie-scenario__coche">
                 <input type="checkbox" checked={modele.actif} onChange={(e) => setModele((m) => ({ ...m, actif: e.target.checked }))} /> Actif (inclus dans la projection Long terme)
               </label>
+              {champMoisEffet("Date de prise d'effet", modele.dateEffet ?? null, null, (dateEffet) =>
+                setModele((m) => ({
+                  ...m,
+                  dateEffet,
+                  // Une date de ligne ne peut que retarder celle du scénario : devenue égale ou antérieure, elle est héritée.
+                  lignes: m.lignes.map((l) => (l.dateEffet && dateEffet && l.dateEffet <= dateEffet ? { ...l, dateEffet: null } : l)),
+                }))
+              )}
             </div>
             <p className="fiabilite-note">{EXPLICATION_SCENARIO}</p>
+            <p className="fiabilite-note">{explicationDateEffet(modele.dateEffet ?? null)}</p>
           </>
         ) : (
           <>

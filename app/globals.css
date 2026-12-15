@@ -7248,3 +7248,27 @@ button.passe-cible--lien:focus-visible,
 .strategie-futur__detail {
   color: var(--couleur-texte-secondaire);
 }
+
+/* Long terme, scénario : garde-fou « nouvelle source calculée sur un CA existant » — filet rose
+   (alerte), texte courant, bouton de conversion isolé sous l'explication. */
+.strategie-intention {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.strategie-intention p,
+.strategie-intention ul {
+  margin: 0;
+}
+
+.strategie-intention ul {
+  padding-left: 18px;
+}
+
+/* Long terme : date de prise d'effet (scénario, ligne) — année puis mois, même gabarit que les autres sélecteurs. */
+.strategie-effet__choix {
+  display: flex;
+  gap: 6px;
+}
