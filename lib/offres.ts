@@ -33,6 +33,8 @@ export const CAPACITES = [
   "canViewActions",
   "canViewProbabilisticForecast",
   "canViewStrategicScenarios",
+  "canViewTasks",
+  "canViewDocuments",
 ] as const;
 export type Capacite = (typeof CAPACITES)[number];
 export type Capacites = Record<Capacite, boolean>;
@@ -53,6 +55,9 @@ export type Capacites = Record<Capacite, boolean>;
 //  - canViewStrategicScenarios : onglet « Stratégique » de Futur — Activité actuelle et scénarios
 //    à 1 / 3 / 5 ans, et leur contribution au cockpit. Hypothèses lues et écrites par
 //    app/api/strategique seulement, offre revérifiée à chaque appel ; requiert aussi canViewForecast.
+//  - canViewTasks / canViewDocuments : onglet « Tâches » d'Action et bibliothèque « Documents » de
+//    l'entreprise. Lus et écrits par des routes serveur seulement (lib/espaceClientAcces.ts), offre
+//    revérifiée à chaque appel.
 const OFFRES_PAR_CAPACITE: Record<Capacite, readonly Offre[]> = {
   canViewReporting: ["essential", "forecast", "steering"],
   canViewForecast: ["forecast", "steering"],
@@ -63,6 +68,8 @@ const OFFRES_PAR_CAPACITE: Record<Capacite, readonly Offre[]> = {
   canViewActions: ["steering"],
   canViewProbabilisticForecast: ["steering"],
   canViewStrategicScenarios: ["steering"],
+  canViewTasks: ["steering"],
+  canViewDocuments: ["steering"],
 };
 
 export function estOffre(valeur: unknown): valeur is Offre {
