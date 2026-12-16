@@ -11,7 +11,7 @@ import {
   projectionStrategique,
   ResultatEntreprise,
 } from "./strategieConsolidation";
-import { FluxStrategique, LigneStrategique, ModeleStrategique, montantAnnuelLigne, niveauBfrResultat, ResultatModele, Serie } from "./strategieMoteur";
+import { FluxStrategique, LigneStrategique, ModeleStrategique, moisEffet, montantAnnuelLigne, niveauBfrResultat, ResultatModele, Serie } from "./strategieMoteur";
 import { effetsSurActivite, PnlLongTerme, pnlLongTerme, pnlLongTermeMensuel } from "./strategiePnl";
 import { anneesProjection, indicateursAnnuels } from "./strategieIndicateurs";
 import { composerPnlHybride, LIBELLES_SOURCE_MOIS, PnlHybrideEntrees } from "./pnlHybride";
@@ -321,7 +321,7 @@ const LIBELLES_DECALAGE: Record<string, string> = { meme_periode: "même périod
 function descriptionCalcul(ligne: LigneStrategique, modele: ModeleStrategique, d: DonneesAudit): string {
   if (ligne.cible && ligne.cible !== "aucune") {
     const c = ligne.cible;
-    return `Modifie ${c.type === "ca_total" ? "le CA total de référence" : c.ids.map((id) => nomReference(id, d, modele.id)).join(" ; ")} (${c.profil === "cible" ? "profil du CA modifié" : "profil propre"})`;
+    return `Modifie ${c.type === "ca_total" ? "le CA total de référence" : c.ids.map((id) => nomReference(id, d, modele.id)).join(" ; ")} (${c.profil === "cible" ? (ligne.direction === "sortie" ? "profil de la dépense modifiée" : "profil du CA modifié") : "profil propre"})`;
   }
   if (ligne.mode === "ponctuel") return "Ponctuelle";
   if (ligne.mode === "annuel") return ligne.modeMontants === "croissance" ? "Montants annuels (croissance %)" : "Montants annuels";
@@ -638,6 +638,10 @@ function feuillePont(classeur: ExcelJS.Workbook, d: DonneesAudit) {
 // Onglet BFR
 // ------------------------------------------------------------------------------------------------
 
+function libelleMoisLong(date: string): string {
+  return new Intl.DateTimeFormat("fr-FR", { month: "long", year: "numeric" }).format(new Date(`${date.slice(0, 7)}-01T00:00:00`));
+}
+
 function niveauFinMois(resultat: ResultatModele, cle: string): number {
   const [a, m] = cle.split("-").map(Number);
   const fin = new Date(Date.UTC(a, m, 0)).toISOString().slice(0, 10);
@@ -676,7 +680,9 @@ function feuilleBfr(classeur: ExcelJS.Workbook, d: DonneesAudit) {
     f.ligne({ libelle: "BFR initial renseigné", fixes: ["", hyp.initial === null ? "Vide : constaté (taux × base de la première année, ou BFR de référence)" : "Saisi", ""], mois: () => hyp.initial, annee: () => hyp.initial, style: "info" });
     f.ligne({ libelle: "BFR de départ retenu par le moteur", fixes: ["", "Niveau avant la première date de la base", ""], mois: () => bfr.depart, annee: () => bfr.depart, style: "info" });
     f.ligne({ libelle: "BFR précédent (début de mois)", mois: (c) => debutMois(r, c), annuel: "debut", style: "stock" });
-    f.ligne({ libelle: "BFR cible de l'année (taux × base annuelle)", mois: (c) => arrondir((bfr.taux / 100) * (bfr.base.annuel.get(Number(c.slice(0, 4))) ?? 0)), annuel: "fin", style: "info" });
+    // Scénarios datés : la cible d'un mois ne compte que les effets déjà en vigueur (paliers du moteur).
+    const annuelCible = (c: string) => [...(bfr.paliers ?? [])].reverse().find((p) => p.mois <= c.slice(0, 7))?.base.annuel ?? bfr.base.annuel;
+    f.ligne({ libelle: "BFR cible de l'année (taux × base annuelle)", fixes: ["", bfr.paliers ? "Effets de scénario déjà en vigueur ce mois-là" : "", ""], mois: (c) => arrondir((bfr.taux / 100) * (annuelCible(c).get(Number(c.slice(0, 4))) ?? 0)), annuel: "fin", style: "info" });
     f.ligne({ libelle: "BFR fin de mois", mois: (c) => niveauFinMois(r, c), annuel: "fin", style: "stock" });
     f.ligne({ libelle: "Variation du BFR (Δ)", mois: (c) => arrondir(niveauFinMois(r, c) - debutMois(r, c)) });
     const theorique = parMois(bfr.variations, (v) => v.date, (v) => v.montant);
@@ -692,6 +698,7 @@ function feuilleBfr(classeur: ExcelJS.Workbook, d: DonneesAudit) {
     const injecte = parMois(d.retenus, (x) => x.date, (x) => x.montant, (x) => x.nature === "bfr");
     f.ligne({ libelle: "Impact cash injecté consolidé", mois: (c) => (d.moisProjetes.has(c) ? arrondir(injecte.get(c) ?? 0) : null), style: "total" });
   }
+  if (avecBfr.some((r) => r.bfr?.paliers)) f.note("Scénarios datés : avant chaque date de prise d'effet, le BFR suit la trajectoire sans les effets pas encore en vigueur ; à partir du mois d'effet, il glisse depuis le niveau atteint vers la nouvelle cible de fin d'année. Aucun effet avant la date.");
   f.note(`Le BFR est un stock : il glisse dans l'année vers la cible (taux × base annuelle) au rythme de la base. Seules les variations datées après le relais du ${jourMois(d.frontiere)} sont injectées dans la trésorerie.`);
 }
 
@@ -718,7 +725,7 @@ function feuilleHypotheses(classeur: ExcelJS.Workbook, d: DonneesAudit, maintena
   paire("Convention HT / TTC", "Montants tels que saisis. Lignes reprises de Futur : montants de trésorerie (TTC quand la dépense porte de la TVA) ; aucun taux de TVA appliqué.");
   f.addRow([]);
   titre("Modèles");
-  f.addRow(["Modèle", "État", "BFR : base", "BFR : coefficient", "BFR initial", "Emprunts"]).font = { bold: true };
+  f.addRow(["Modèle", "État", "BFR : base", "BFR : coefficient", "BFR initial", "Emprunts", "Date de prise d'effet"]).font = { bold: true };
   for (const m of d.params.modeles) {
     const r = f.addRow([
       nomModele(m),
@@ -727,9 +734,11 @@ function feuilleHypotheses(classeur: ExcelJS.Workbook, d: DonneesAudit, maintena
       m.bfr ? m.bfr.taux / 100 : null,
       m.bfr ? m.bfr.initial : null,
       m.emprunts.map((e) => `${e.libelle} : ${e.montant} € le ${jourMois(e.dateVersement)}, ${e.tauxAnnuel} %, ${e.dureeMois} mois (différé ${e.differeMois})`).join(" ; ") || "Aucun",
+      m.type === "activite" ? "Sans objet (jamais datée)" : m.dateEffet ? dateExcel(m.dateEffet) : "Dès le début de la période",
     ]);
     r.getCell(4).numFmt = FMT_PCT;
     r.getCell(5).numFmt = FMT_EUR;
+    r.getCell(7).numFmt = FMT_DATE;
   }
   f.addRow([]);
   titre("Lignes");
@@ -754,6 +763,8 @@ function feuilleHypotheses(classeur: ExcelJS.Workbook, d: DonneesAudit, maintena
     "Règle de récurrence",
     "Récurrent initial",
     "Référence Futur",
+    "Prise d'effet propre à la ligne",
+    "Prise d'effet appliquée",
   ];
   const ligneEntete = f.addRow(entetes);
   ligneEntete.font = { bold: true };
@@ -782,6 +793,8 @@ function feuilleHypotheses(classeur: ExcelJS.Workbook, d: DonneesAudit, maintena
         l.mode === "calcule" ? LIBELLES_DECALAGE[l.decalage] ?? l.decalage : "",
         l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial : null,
         l.origine ? `${l.origine.type === "charge_fixe" ? "Charge fixe" : "Rentrée régulière"} ${l.origine.id}` : "",
+        m.type === "scenario" && l.dateEffet ? dateExcel(l.dateEffet) : null,
+        m.type === "activite" ? "Sans objet" : moisEffet(m, l) ? dateExcel(`${moisEffet(m, l)}-01`) : "Dès le début de la période",
       ]);
       const col = (entete: string) => r.getCell(entetes.indexOf(entete) + 1);
       for (const a of d.annees) col(`Montant annuel ${a}`).numFmt = FMT_EUR;
@@ -789,6 +802,8 @@ function feuilleHypotheses(classeur: ExcelJS.Workbook, d: DonneesAudit, maintena
       col("Début de l'impact").numFmt = FMT_DATE;
       col("Fin").numFmt = FMT_DATE;
       col("Récurrent initial").numFmt = FMT_EUR;
+      col("Prise d'effet propre à la ligne").numFmt = FMT_DATE;
+      col("Prise d'effet appliquée").numFmt = FMT_DATE;
     }
   }
   entetes.forEach((_, i) => {
@@ -829,12 +844,29 @@ function feuilleScenarios(classeur: ExcelJS.Workbook, d: DonneesAudit) {
     const activiteId = d.params.modeles.find((m) => m.type === "activite")?.id;
 
     f.section(`${nomModele(s)} — actif (avec − sans ; autres scénarios actifs maintenus)`);
+    f.note(`Prise d'effet : ${s.dateEffet ? `${libelleMoisLong(s.dateEffet)} — aucun effet du scénario avant ce mois` : "dès le début de la période modélisée"}${s.lignes.some((l) => l.dateEffet) ? ` ; dates propres : ${s.lignes.filter((l) => l.dateEffet).map((l) => `${nomLigne(l)} ${libelleMoisLong(l.dateEffet!)}`).join(", ")}` : ""}.`);
+    const valeur = (p: Map<string, { valeurs: Record<string, number> }>, cle: string, c: string) => p.get(cle)?.valeurs[cleAAAAMM(c)] ?? 0;
+    const caModifies = cles.filter((cle) => (da.get(cle) ?? ds.get(cle))!.categorie === "ca" && modeleDe(cle) === activiteId && modifiees.has(ligneDe(cle)));
+    if (caModifies.length > 0) {
+      f.ligne({ libelle: "CA modifiés — sans ce scénario (référence)", fixes: ["Lignes de CA visées, CA mensuel sans le scénario"], mois: (c) => arrondir(caModifies.reduce((a, cle) => a + valeur(ds, cle, c), 0)), style: "info" });
+      f.ligne({ libelle: "CA modifiés — consolidés avec ce scénario", fixes: ["Même lignes, avec le scénario"], mois: (c) => arrondir(caModifies.reduce((a, cle) => a + valeur(da, cle, c), 0)), style: "info" });
+    }
     f.ligne({ libelle: "Variation directe du CA (CA de l'Activité actuelle modifiés)", fixes: ["« Modifier un CA existant »"], mois: ecart((cle, cat) => cat === "ca" && modeleDe(cle) === activiteId && modifiees.has(ligneDe(cle))), niveau: 1 });
     f.ligne({ libelle: "Nouvelles lignes de CA du scénario", fixes: ["Lignes de CA propres"], mois: ecart((cle, cat) => cat === "ca" && modeleDe(cle) === s.id), niveau: 1 });
     f.ligne({ libelle: "Impact sur les autres CA dépendants (Activité actuelle)", fixes: ["CA calculés qui suivent"], mois: ecart((cle, cat) => cat === "ca" && modeleDe(cle) === activiteId && !modifiees.has(ligneDe(cle))), niveau: 1 });
     f.ligne({ libelle: "Dépenses propres au scénario", fixes: ["Coûts du scénario (P&L)"], mois: ecart((cle, cat) => cat !== "ca" && modeleDe(cle) === s.id), niveau: 1 });
-    f.ligne({ libelle: "Impact sur les charges de l'Activité actuelle", fixes: ["Effets indirects (charges calculées)"], mois: ecart((cle, cat) => cat !== "ca" && modeleDe(cle) === activiteId), niveau: 1 });
+    f.ligne({ libelle: "Variation directe des dépenses (dépenses de l'Activité actuelle modifiées)", fixes: ["« Modifier une dépense existante »"], mois: ecart((cle, cat) => cat !== "ca" && modeleDe(cle) === activiteId && modifiees.has(ligneDe(cle))), niveau: 1 });
+    f.ligne({ libelle: "Impact sur les autres charges de l'Activité actuelle", fixes: ["Effets indirects (charges calculées qui suivent)"], mois: ecart((cle, cat) => cat !== "ca" && modeleDe(cle) === activiteId && !modifiees.has(ligneDe(cle))), niveau: 1 });
     f.ligne({ libelle: "Impact sur les lignes des autres scénarios actifs", fixes: ["Dépendances entre scénarios"], mois: ecart((cle) => modeleDe(cle) !== s.id && modeleDe(cle) !== activiteId), niveau: 1 });
+    // Lignes de l'Activité actuelle touchées (CA visés, COGS, récurrent, charges…) : sans / avec, mois par mois.
+    const touchees = cles.filter((cle) => modeleDe(cle) === activiteId && d.mois.some((c) => Math.abs(valeur(da, cle, c) - valeur(ds, cle, c)) >= 0.005));
+    for (const cle of touchees) {
+      const ref = d.lignes.get(ligneDe(cle));
+      const nom = ref ? nomLigne(ref.ligne) : ligneDe(cle);
+      const lecture = modifiees.has(ligneDe(cle)) ? "Ligne modifiée" : "Ligne qui suit (base de calcul)";
+      f.ligne({ libelle: `${nom} — sans ce scénario`, fixes: [lecture], mois: (c) => arrondir(valeur(ds, cle, c)), niveau: 2, style: "info" });
+      f.ligne({ libelle: `${nom} — avec ce scénario`, fixes: [lecture], mois: (c) => arrondir(valeur(da, cle, c)), niveau: 2, style: "info" });
+    }
     const ebitda = (p: PnlLongTerme, c: string) => p.lignes.find((l) => l.cle === "ebitda_solde")!.valeurs[cleAAAAMM(c)] ?? 0;
     f.ligne({ libelle: "Impact sur l'EBITDA", fixes: ["EBITDA avec − sans"], mois: (c) => {
       const v = arrondir(ebitda(avec, c) - ebitda(sans, c));

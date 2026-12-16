@@ -106,6 +106,9 @@ export interface LigneStrategique {
   // Activité actuelle : source Futur de la ligne reprise (lib/strategieImportFutur.ts). Sans effet
   // sur le calcul — la ligne est une hypothèse indépendante.
   origine?: OrigineFutur | null;
+  // Scénario : prise d'effet propre à la ligne (1er du mois, "AAAA-MM-01"), jamais avant celle du
+  // scénario — elle ne peut que la retarder. null / absente = celle du scénario.
+  dateEffet?: string | null;
 }
 
 export interface EmpruntStrategique {
@@ -141,6 +144,11 @@ export interface ModeleStrategique {
   position: number;
   // Activité actuelle : sources Futur retirées volontairement du Long terme (jamais recréées d'office).
   originesRetirees?: CleOrigine[];
+  // Scénario : date de prise d'effet globale (1er du mois, "AAAA-MM-01"). Aucun effet du scénario
+  // avant ce mois, sur les montants mensuels réellement projetés. null / absente = dès le début de la
+  // période modélisée (comportement des scénarios enregistrés avant cette date). Distincte de la
+  // création, de l'activation, du démarrage d'une nouvelle activité et des dates de flux.
+  dateEffet?: string | null;
 }
 
 export type NatureFluxStrategique = "entree" | "sortie" | "bfr" | "emprunt_versement" | "emprunt_capital" | "emprunt_interets";
@@ -353,6 +361,20 @@ export function estLigneCa(ligne: LigneStrategique): boolean {
   return ligne.direction === "entree" && ligne.nature !== "autre";
 }
 
+/**
+ * Ligne de scénario qui peut MODIFIER une ligne existante de l'Activité actuelle : une ligne de CA
+ * (modifie un CA) ou une dépense (modifie une dépense). Même mécanisme : rattachement de la variation
+ * à la ligne visée, propagation à ses dépendances dans la passe consolidée.
+ */
+export function estLigneModifiante(ligne: LigneStrategique): boolean {
+  return estLigneCa(ligne) || ligne.direction === "sortie";
+}
+
+/** Une ligne de l'Activité actuelle peut-elle être la cible de cette ligne de scénario ? (CA ↔ CA, dépense ↔ dépense) */
+export function cibleCompatible(ligne: LigneStrategique, visee: LigneStrategique): boolean {
+  return ligne.direction === "sortie" ? visee.direction === "sortie" : estLigneCa(visee);
+}
+
 /** La ligne a-t-elle une répartition mensuelle propre (montants annuels répartis par mois) ? */
 export function aRepartition(ligne: LigneStrategique): boolean {
   return ligne.mode === "annuel" || (ligne.mode === "calcule" && ligne.decalage !== "meme_periode" && ligne.repartition === null);
@@ -390,6 +412,38 @@ export function cibleDe(ligne: LigneStrategique, lignesActivite: LigneStrategiqu
   const ca = new Set(lignesActivite.filter(estLigneCa).map((l) => l.id));
   if (ligne.sources.ids.length === 0 || !ligne.sources.ids.every((id) => ca.has(id))) return null;
   return { type: "lignes", ids: [...ligne.sources.ids], profil: "cible" };
+}
+
+/**
+ * Mois de prise d'effet ("AAAA-MM") d'une ligne de scénario : le plus tardif de celui du scénario et
+ * du sien (une date de ligne ne peut que retarder). null = dès le début de la période modélisée.
+ * Toujours null pour l'Activité actuelle (Situation de base, jamais datée).
+ */
+export function moisEffet(modele: Pick<ModeleStrategique, "type" | "dateEffet">, ligne: Pick<LigneStrategique, "dateEffet"> | null): string | null {
+  if (modele.type !== "scenario") return null;
+  const mois = [modele.dateEffet, ligne?.dateEffet].filter((d): d is string => typeof d === "string" && /^\d{4}-\d{2}/.test(d)).map((d) => d.slice(0, 7));
+  return mois.length === 0 ? null : mois.sort()[mois.length - 1];
+}
+
+/**
+ * Série privée de ses mois antérieurs au mois d'effet. Les montants mensuels conservés sont ceux
+ * réellement projetés (saisonnalité comprise) : ni année pleine, ni prorata, ni prorata journalier.
+ * Part cumulée de l'année d'effet ramenée aux mois conservés (elle atteint 1 en fin d'année).
+ */
+export function masquerAvant(serie: Serie, mois: string | null): Serie {
+  if (!mois || serie.points.every((p) => p.date.slice(0, 7) >= mois)) return serie;
+  const anneeEffet = Number(mois.slice(0, 4));
+  const avant = serie.points.filter((p) => p.date.slice(0, 7) < mois && p.date.startsWith(String(anneeEffet)));
+  const ancre = avant.length > 0 ? avant[avant.length - 1].cumul : 0;
+  const points = serie.points
+    .filter((p) => p.date.slice(0, 7) >= mois)
+    .map((p) => (p.date.startsWith(String(anneeEffet)) && ancre > 0 ? { ...p, cumul: ancre >= 1 - 1e-9 ? 1 : Math.max(0, (p.cumul - ancre) / (1 - ancre)) } : p));
+  const annuel = new Map<number, number>();
+  for (const [annee, montant] of serie.annuel) {
+    if (annee > anneeEffet) annuel.set(annee, montant);
+    else if (annee === anneeEffet) annuel.set(annee, arrondirCentimes(points.reduce((a, p) => (p.date.startsWith(String(annee)) ? a + p.montant : a), 0)));
+  }
+  return { annuel, points };
 }
 
 /** Somme des points d'une série sur une année civile (montant économique de l'année). */
@@ -458,6 +512,14 @@ export interface ContexteCalcul {
   reference?: ResultatModele | null; // Activité actuelle de référence (sources « activite », options non cochées)
   apports?: ApportsScenarios; // Activité actuelle seulement : passe consolidée
   externes?: ReferencesExternes; // lignes des autres modèles (lib/strategieConsolidation.ts::calculerEntreprise)
+  // Activité actuelle, passe consolidée, scénarios datés : base du BFR à chaque prise d'effet (voir
+  // variationsBfr). Premier palier : mois "" (avant toute date).
+  paliersBfr?: PalierBfr[];
+}
+
+export interface PalierBfr {
+  mois: string; // "AAAA-MM" à partir duquel ce palier s'applique ; "" = dès le début
+  base: Serie; // base du BFR avec les seuls effets de scénario déjà en vigueur à ce mois
 }
 
 export interface ResultatModele {
@@ -467,9 +529,11 @@ export interface ResultatModele {
   caTotal: Serie; // CA total du modèle (consolidé pour l'Activité actuelle en passe consolidée)
   attributions: Map<string, Serie>; // scénario : variations de CA attribuées aux lignes de l'Activité actuelle
   attribuees: Map<string, Serie>; // scénario : part de chacune de ses lignes rattachée à l'Activité actuelle
+  // Scénario : mêmes parts, ligne de scénario → ligne de l'Activité actuelle (paliers du BFR daté).
+  attributionsParLigne: Map<string, Map<string, Serie>>;
   horsLigne: Serie; // scénario : CA non attribuable
   // base / taux : exposés pour l'export d'audit (lecture seule, aucun effet sur le calcul).
-  bfr: { depart: number; variations: { date: string; montant: number }[]; base: Serie; taux: number } | null;
+  bfr: { depart: number; variations: { date: string; montant: number }[]; base: Serie; taux: number; paliers?: PalierBfr[] } | null;
   flux: FluxStrategique[]; // trésorerie, jusqu'au 31/12 de l'année de fin
   anomalies: Anomalie[];
 }
@@ -539,6 +603,10 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
   let caTotalCache: Serie | null = null;
   const attributions = new Map<string, Serie[]>();
   const attribueParLigne = new Map<string, Serie>(); // scénario : part de chaque ligne attribuée à l'Activité actuelle
+  const attributionsParLigne = new Map<string, Map<string, Serie>>();
+  // Prise d'effet (scénario) : aucun effet d'une ligne avant son mois d'effet — ni sa série, ni sa
+  // part rattachée à l'Activité actuelle. Une seule règle, appliquée ici et dans rattacher.
+  const effet = (ligne: LigneStrategique) => moisEffet(modele, ligne);
 
   const caTotal = (): Serie => {
     if (caTotalCache) return caTotalCache;
@@ -617,8 +685,10 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
   // MODIFIE (cible explicite ou ancienne ligne équivalente, voir cibleDe), ligne par ligne : un
   // pourcentage s'applique à chaque ligne visée (B = x × A est linéaire, mois par mois). Les
   // dépendances de ces lignes suivent dans la passe consolidée de l'Activité actuelle.
-  const rattacher = (ligne: LigneStrategique, ids: string[], parts: { id: string; serie: Serie }[]): Serie => {
+  const rattacher = (ligne: LigneStrategique, ids: string[], partsBrutes: { id: string; serie: Serie }[]): Serie => {
+    const parts = partsBrutes.map((p) => ({ id: p.id, serie: masquerAvant(p.serie, effet(ligne)) }));
     for (const { id, serie: part } of parts) attributions.set(id, [...(attributions.get(id) ?? []), part]);
+    attributionsParLigne.set(ligne.id, new Map(parts.map((p) => [p.id, p.serie])));
     const attribue = combinerSeries(parts.map((p) => ({ serie: p.serie, coef: 1 })));
     attribueParLigne.set(ligne.id, attribue);
     void ids;
@@ -626,8 +696,9 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
   };
   const ciblesValides = (ligne: LigneStrategique, cible: CibleCa): string[] => {
     const ids = lignesCiblees(cible, reference!.modele.lignes);
-    const valides = ids.filter((id) => reference!.propres.has(id) && reference!.modele.lignes.some((l) => l.id === id && estLigneCa(l)));
-    if (valides.length !== ids.length || (cible.type === "lignes" && ids.length === 0)) signaler(ligne.id, `${libelleDe(ligne)} : un CA concerné de l'Activité actuelle est introuvable.`);
+    const valides = ids.filter((id) => reference!.propres.has(id) && reference!.modele.lignes.some((l) => l.id === id && cibleCompatible(ligne, l)));
+    if (valides.length !== ids.length || (cible.type === "lignes" && ids.length === 0))
+      signaler(ligne.id, `${libelleDe(ligne)} : ${ligne.direction === "sortie" ? "une dépense concernée" : "un CA concerné"} de l'Activité actuelle est introuvable.`);
     return valides;
   };
   const attribuer = (ligne: LigneStrategique, resultat: Serie): Serie => {
@@ -664,7 +735,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
         const bases = ids.map((id) => ({ id, points: baseAnnee(id, annee, true) }));
         const total = bases.reduce((a, b) => a + b.points.reduce((x, p) => x + p.montant, 0), 0);
         if (Math.abs(total) < 0.005) {
-          signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, le CA concerné est nul — la variation ne peut pas suivre sa répartition. Choisissez une répartition uniforme ou personnalisée.`);
+          signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, ${ligne.direction === "sortie" ? "la dépense concernée est nulle" : "le CA concerné est nul"} — la variation ne peut pas suivre sa répartition. Choisissez une répartition uniforme ou personnalisée.`);
           continue;
         }
         const taux = (montant / total) * 100;
@@ -700,7 +771,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
         const parts = ids.map((id) => ({ id, base: baseAnnee(id, annee, false).reduce((x, p) => x + p.montant, 0) }));
         const total = parts.reduce((a, p) => a + p.base, 0);
         if (ids.length > 1 && Math.abs(total) < 0.005) {
-          if (pointsAnnee.some((p) => p.montant !== 0)) signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, les CA concernés sont nuls — impossible de répartir la variation entre eux. Choisissez un seul CA concerné.`);
+          if (pointsAnnee.some((p) => p.montant !== 0)) signaler(ligne.id, `${libelleDe(ligne)} : ${annee}, ${ligne.direction === "sortie" ? "les dépenses concernées sont nulles" : "les CA concernés sont nuls"} — impossible de répartir la variation entre elles. Choisissez une seule ligne concernée.`);
           continue;
         }
         const series = parts.map((p) => ({ id: p.id, points: [] as PointSerie[], part: ids.length === 1 ? 1 : p.base / total }));
@@ -800,7 +871,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
       return { annuel: new Map([[date.getFullYear(), ligne.montant]]), points: [{ date: ligne.dateDebut, montant: ligne.montant, cumul: 1 }] };
     }
     if (ligne.mode === "annuel") {
-      if (modele.type === "scenario" && ligne.cible && ligne.cible !== "aucune" && estLigneCa(ligne)) {
+      if (modele.type === "scenario" && ligne.cible && ligne.cible !== "aucune" && estLigneModifiante(ligne)) {
         if (!reference) {
           signaler(ligne.id, `${libelleDe(ligne)} : l'Activité actuelle n'est pas renseignée.`);
           return serieVide();
@@ -857,6 +928,10 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     } finally {
       enCours.pop();
     }
+    const mois = effet(ligne);
+    if (mois && ligne.mode === "ponctuel" && resultat.points.some((p) => p.date.slice(0, 7) < mois))
+      signaler(ligne.id, `${libelleDe(ligne)} : date antérieure à la prise d'effet — montant non pris en compte.`);
+    resultat = masquerAvant(resultat, mois);
     propres.set(ligne.id, resultat);
     return resultat;
   }
@@ -898,7 +973,8 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     // BFR initial « constaté » : toujours celui de l'entreprise telle qu'elle est (référence), jamais
     // recalculé sur un CA qui contient déjà les scénarios — sinon leur consommation de BFR disparaîtrait.
     const departReference = consolide && modele.bfr.initial === null ? reference?.bfr?.depart : undefined;
-    bfr = { ...variationsBfr(baseBfr, modele.bfr, departReference), base: baseBfr, taux: modele.bfr.taux };
+    const paliers = consolide ? ctx.paliersBfr : undefined;
+    bfr = { ...variationsBfr(baseBfr, modele.bfr, departReference, paliers), base: baseBfr, taux: modele.bfr.taux, ...(paliers ? { paliers } : {}) };
   }
 
   const flux: FluxStrategique[] = [];
@@ -944,6 +1020,7 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
     caTotal: caTotalFinal,
     attributions: attributionsCombinees,
     attribuees: attribueParLigne,
+    attributionsParLigne,
     horsLigne: combinerSeries(
       modele.type !== "scenario"
         ? []
@@ -965,25 +1042,62 @@ export function calculerModele(modele: ModeleStrategique, ctx: ContexteCalcul): 
  * niveau effectivement atteint l'année précédente : aucune variation n'est perdue d'une année à
  * l'autre. Un CA qui monte consomme du cash, un CA qui baisse en libère. Jamais le stock entier
  * chaque année.
+ *
+ * Scénarios datés (paliers) : la cible annuelle tiendrait compte, dès janvier, d'un effet qui ne
+ * commence qu'en septembre. Convention : avant chaque prise d'effet, le BFR suit exactement la
+ * trajectoire sans les effets pas encore en vigueur (cible et profil de leur base) ; à partir du mois
+ * d'effet, il glisse depuis le niveau atteint vers la nouvelle cible de fin d'année, au rythme de la
+ * part restante de l'année. Même niveau au 31/12, aucun effet avant la date. Sans palier (aucune
+ * date) : calcul inchangé.
  */
-function variationsBfr(baseBfr: Serie, bfr: BfrStrategique, departImpose?: number): { depart: number; variations: { date: string; montant: number }[] } {
+function variationsBfr(baseBfr: Serie, bfr: BfrStrategique, departImpose?: number, paliers?: PalierBfr[]): { depart: number; variations: { date: string; montant: number }[] } {
   const taux = bfr.taux / 100;
   const premiere = baseBfr.points[0];
+  const avecPaliers = !!paliers && paliers.length > 0;
+  const annuelDepart = avecPaliers ? paliers![0].base.annuel : baseBfr.annuel;
   if (!premiere) return { depart: arrondirCentimes(departImpose ?? bfr.initial ?? 0), variations: [] };
   const premiereAnnee = Number(premiere.date.slice(0, 4));
-  const depart = arrondirCentimes(departImpose ?? bfr.initial ?? taux * (baseBfr.annuel.get(premiereAnnee) ?? 0));
+  const depart = arrondirCentimes(departImpose ?? bfr.initial ?? taux * (annuelDepart.get(premiereAnnee) ?? 0));
+  // Part cumulée d'un palier à la fin d'un mois (dernier point connu du mois ou avant, même année).
+  const cumuls = (paliers ?? []).map((p) => new Map(p.base.points.map((pt) => [pt.date.slice(0, 7), pt.cumul])));
+  const cumulPalier = (i: number, mois: string, inclus: boolean): number => {
+    let trouve = 0;
+    let cle = "";
+    for (const [m, c] of cumuls[i]) if (m.slice(0, 4) === mois.slice(0, 4) && (inclus ? m <= mois : m < mois) && m > cle) {
+      cle = m;
+      trouve = c;
+    }
+    return trouve;
+  };
   const variations: { date: string; montant: number }[] = [];
   let niveau = depart;
   let anneeCourante = -1;
   let departAnnee = depart;
+  let ancre = 0;
+  let palier = -1;
   for (const pt of baseBfr.points) {
     const annee = Number(pt.date.slice(0, 4));
+    const mois = pt.date.slice(0, 7);
+    let i = -1;
+    if (avecPaliers) paliers!.forEach((p, k) => {
+      if (p.mois <= mois) i = k;
+    });
     if (annee !== anneeCourante) {
       anneeCourante = annee;
       departAnnee = niveau;
+      ancre = 0;
+      palier = i;
+    } else if (i !== palier) {
+      // Prise d'effet en cours d'année : on repart du niveau atteint, sur la part restante.
+      departAnnee = niveau;
+      ancre = cumulPalier(i, mois, false);
+      palier = i;
     }
-    const cible = taux * (baseBfr.annuel.get(annee) ?? 0);
-    const nouveau = arrondirCentimes(departAnnee + (cible - departAnnee) * pt.cumul);
+    const annuel = i >= 0 ? paliers![i].base.annuel : baseBfr.annuel;
+    const cumul = i >= 0 ? cumulPalier(i, mois, true) : pt.cumul;
+    const cible = taux * (annuel.get(annee) ?? 0);
+    const part = ancre === 0 ? cumul : ancre >= 1 - 1e-9 ? 1 : (cumul - ancre) / (1 - ancre);
+    const nouveau = arrondirCentimes(departAnnee + (cible - departAnnee) * part);
     const montant = arrondirCentimes(-(nouveau - niveau));
     niveau = nouveau;
     if (montant !== 0) variations.push({ date: pt.date, montant });

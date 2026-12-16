@@ -99,9 +99,13 @@ function contributeurs(entreprise: ResultatEntreprise): ResultatModele[] {
 
 type Categorie = "ca" | "gross_margin" | "contribution_margin" | "ebitda" | "extra_pnl" | "a_classer";
 
-/** Série d'une ligne pour le P&L : CA de l'Activité actuelle avec les modifications des scénarios ; part non rattachée pour un scénario. */
-function seriePnl(resultat: ResultatModele, ligneId: string, ca: boolean): Serie | null {
-  if (resultat.modele.type === "activite") return (ca ? resultat.consolidees.get(ligneId) : null) ?? resultat.propres.get(ligneId) ?? null;
+/**
+ * Série d'une ligne pour le P&L. Activité actuelle : série CONSOLIDÉE (ligne + modifications des
+ * scénarios actifs qui la visent, CA comme dépense) ; sans modification, elle est égale à la série
+ * propre. Scénario : série propre (la part rattachée à l'Activité actuelle est retirée plus bas).
+ */
+function seriePnl(resultat: ResultatModele, ligneId: string): Serie | null {
+  if (resultat.modele.type === "activite") return resultat.consolidees.get(ligneId) ?? resultat.propres.get(ligneId) ?? null;
   return resultat.propres.get(ligneId) ?? null;
 }
 
@@ -140,10 +144,11 @@ function pnlParPeriodes(entreprise: ResultatEntreprise, annees: number[]): PnlLo
     const scenario = resultat.modele.type === "scenario";
     for (const ligne of resultat.modele.lignes) {
       const ca = estLigneCa(ligne);
-      const serie = seriePnl(resultat, ligne.id, ca);
+      const serie = seriePnl(resultat, ligne.id);
       if (!serie) continue;
-      // Scénario : la part d'une modification rattachée à un CA de l'Activité actuelle est déjà dans
-      // ce CA (détail) ; seule la part non rattachée (nouvelle source) apparaît sous le scénario.
+      // Scénario : la part d'une modification rattachée à une ligne de l'Activité actuelle (CA ou
+      // dépense) est déjà dans cette ligne (détail, même étage) ; seule la part non rattachée
+      // (nouvelle source, nouvelle dépense) apparaît sous le scénario.
       const rattachee = scenario ? resultat.attribuees.get(ligne.id) : undefined;
       const categorie: Categorie | null =
         ligne.direction === "entree" ? (ca ? "ca" : null) : ligne.etage === "financing" ? null : ((ligne.etage ?? "a_classer") as Categorie);
@@ -157,10 +162,11 @@ function pnlParPeriodes(entreprise: ResultatEntreprise, annees: number[]): PnlLo
             totaux.ca[annee] += net;
             valeurs[annee] = net;
           } else hors.autres_entrees[annee] += montant;
-        } else if (ligne.etage === "financing") hors.financement[annee] -= montant;
+        } else if (ligne.etage === "financing") hors.financement[annee] -= arrondir(montant - (rattachee ? sommePeriode(rattachee, annee) : 0));
         else {
-          totaux[categorie!][annee] -= montant;
-          valeurs[annee] = arrondir(-montant);
+          const net = arrondir(montant - (rattachee ? sommePeriode(rattachee, annee) : 0));
+          totaux[categorie!][annee] -= net;
+          valeurs[annee] = arrondir(-net);
         }
       }
       if (categorie && annees.some((a) => valeurs[a] !== 0)) {
@@ -291,8 +297,9 @@ export function effetsSurActivite(avec: ResultatEntreprise, sans: ResultatEntrep
   );
   const lignes: EffetLigne[] = [];
   for (const ligne of a.modele.lignes) {
-    const avecSerie = (estLigneCa(ligne) ? a.consolidees : a.propres).get(ligne.id);
-    const sansSerie = (estLigneCa(ligne) ? s.consolidees : s.propres).get(ligne.id);
+    // Série consolidée : CA ou dépense modifiés par le scénario compris (égale à la propre sinon).
+    const avecSerie = a.consolidees.get(ligne.id) ?? a.propres.get(ligne.id);
+    const sansSerie = s.consolidees.get(ligne.id) ?? s.propres.get(ligne.id);
     const valeurs = Object.fromEntries(annees.map((an) => [an, arrondir((avecSerie ? sommeAnnee(avecSerie, an) : 0) - (sansSerie ? sommeAnnee(sansSerie, an) : 0))]));
     if (!annees.some((an) => valeurs[an] !== 0)) continue;
     lignes.push({

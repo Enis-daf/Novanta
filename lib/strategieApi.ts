@@ -2,7 +2,7 @@ import { estDateValide, parseDateISO } from "./dates";
 import { NOMBRE_MOIS, totalDansTolerance, totalPonderations } from "./saisonnalite";
 import { estGroupeEtage } from "./futurPnl";
 import { aRepartition, cycleDependances, cycleScenarios, cycleSociete, montantsCroissance } from "./strategieMoteur";
-import { estLigneCa } from "./strategieMoteur";
+import { cibleCompatible, estLigneCa, estLigneModifiante } from "./strategieMoteur";
 import type { BfrStrategique, CibleCa, Croissance, EmpruntStrategique, LigneStrategique, ModeleStrategique, SelectionSources } from "./strategieMoteur";
 import type { CleOrigine, OrigineFutur } from "./strategieImportFutur";
 
@@ -117,6 +117,18 @@ function versOrigine(v: unknown): OrigineFutur | null {
   return cle && empreinte ? { ...cle, empreinte } : null;
 }
 
+/** Date de prise d'effet : 1er d'un mois ("AAAA-MM-01"), années admises ; sinon null. */
+export function dateEffetValide(v: unknown): v is string {
+  if (typeof v !== "string" || !/^\d{4}-(0[1-9]|1[0-2])-01$/.test(v)) return false;
+  const annee = Number(v.slice(0, 4));
+  return annee >= ANNEE_MIN && annee <= ANNEE_MAX;
+}
+
+function versDateEffet(v: unknown): string | null {
+  const t = texte(v)?.slice(0, 10) ?? null;
+  return dateEffetValide(t) ? t : null;
+}
+
 export function versLigne(row: Row): LigneStrategique | null {
   const id = texte(row.id);
   const mode = row.mode === "annual" ? "annuel" : row.mode === "calculated" ? "calcule" : row.mode === "one_off" ? "ponctuel" : null;
@@ -155,8 +167,10 @@ export function versLigne(row: Row): LigneStrategique | null {
     repartition,
     montantInitial: mode === "calcule" && decalage === "recurrent" ? nombre(row.initial_amount) : null,
     etage: direction === "sortie" && estGroupeEtage(row.pnl_stage) ? row.pnl_stage : null,
-    cible: direction === "entree" && row.nature !== "other" && mode !== "ponctuel" ? versCible(row.target) : null,
+    cible: (direction === "sortie" || row.nature !== "other") && mode !== "ponctuel" ? versCible(row.target) : null,
     origine: versOrigine(row.origin),
+    // Absente quand elle n'est pas renseignée : même forme qu'avant cette évolution.
+    ...(versDateEffet(row.effective_date) ? { dateEffet: versDateEffet(row.effective_date) } : {}),
   };
 }
 
@@ -188,6 +202,7 @@ export function versModele(row: Row, lignes: Row[], emprunts: Row[]): ModeleStra
     emprunts: emprunts.filter((e) => e.model_id === id).sort(parPosition).map(versEmprunt).filter((e): e is EmpruntStrategique => e !== null),
     bfr,
     position: nombre(row.position) ?? 0,
+    ...(type === "scenario" && versDateEffet(row.effective_date) ? { dateEffet: versDateEffet(row.effective_date) } : {}),
     originesRetirees: type === "activite" && Array.isArray(row.dismissed_origins) ? (row.dismissed_origins as unknown[]).map(versCleOrigine).filter((c): c is CleOrigine => c !== null) : [],
   };
 }
@@ -204,6 +219,7 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
     bfr_sources: modele.bfr ? versSelectionBase({ ...modele.bfr.sources, perimetre: "modele" }) : null,
     bfr_rate: modele.bfr?.taux ?? null,
     bfr_initial: modele.bfr?.initial ?? null,
+    effective_date: modele.type === "scenario" ? modele.dateEffet ?? null : null,
     dismissed_origins: modele.type === "activite" ? (modele.originesRetirees ?? []).map((c) => ({ kind: TYPES_ORIGINE_BASE[c.type], id: c.id })) : null,
     lines: modele.lignes.map((l, position) => {
       const reparti = aRepartition(l);
@@ -232,8 +248,9 @@ export function versDocument(modele: ModeleStrategique, anneeFinSaisie = ANNEE_M
         spread: l.mode === "calcule" && l.repartition ? REPARTITIONS_BASE[l.repartition] : null,
         initial_amount: l.mode === "calcule" && l.decalage === "recurrent" ? l.montantInitial ?? 0 : null,
         pnl_stage: l.direction === "sortie" ? l.etage : null,
-        target: modele.type === "scenario" && estLigneCa(l) && l.mode !== "ponctuel" ? versCibleBase(l.cible ?? null) : null,
+        target: modele.type === "scenario" && estLigneModifiante(l) && l.mode !== "ponctuel" ? versCibleBase(l.cible ?? null) : null,
         origin: l.origine ? { kind: TYPES_ORIGINE_BASE[l.origine.type], id: l.origine.id, fingerprint: l.origine.empreinte } : null,
+        effective_date: modele.type === "scenario" ? l.dateEffet ?? null : null,
         position,
       };
     }),
@@ -313,10 +330,11 @@ function validerOrigine(brute: unknown): { valeur: OrigineFutur | null } | strin
 }
 
 /**
- * « Modifier un CA existant » : la cible désigne des lignes de CA de l'Activité actuelle. En % (ligne
- * calculée), la base EST la cible : sources alignées, immédiat, variable. En euros (montants
- * annuels), profil « cible » = répartition du CA concerné, sans poids propres. Jamais sur une autre
- * nature de ligne : la cible est alors ignorée.
+ * « Modifier un CA existant » / « Modifier une dépense existante » : la cible désigne des lignes de
+ * l'Activité actuelle de même nature (CA ↔ CA, dépense ↔ dépense ; CA total : CA seulement). En %
+ * (ligne calculée), la base EST la cible : sources alignées, immédiat, variable. En euros (montants
+ * annuels), profil « cible » = répartition de la ligne concernée, sans poids propres. Dépense : l'étage
+ * P&L est celui des dépenses modifiées (jamais ressaisi). Autre entrée : la cible est ignorée.
  */
 function validerCible(
   brute: unknown,
@@ -325,21 +343,31 @@ function validerCible(
   m: ModeleStrategique,
   activite: ModeleStrategique | null
 ): { valeur: CibleCa | "aucune" | null } | string {
-  if (m.type !== "scenario" || !estLigneCa(ligne) || brute === null || brute === undefined) return { valeur: null };
+  if (m.type !== "scenario" || !estLigneModifiante(ligne) || brute === null || brute === undefined) return { valeur: null };
   if (brute === "aucune") return { valeur: ligne.mode === "ponctuel" ? null : "aucune" };
-  if (typeof brute !== "object") return `${nom} : CA concerné invalide.`;
+  const depense = ligne.direction === "sortie";
+  const concerne = depense ? "dépense concernée" : "CA concerné";
+  if (typeof brute !== "object") return `${nom} : ${concerne} invalide.`;
   const c = brute as CibleCa;
-  if (c.type !== "lignes" && c.type !== "ca_total") return `${nom} : CA concerné invalide.`;
+  if (c.type !== "lignes" && !(c.type === "ca_total" && !depense)) return `${nom} : ${concerne} invalide.`;
   if (c.profil !== "cible" && c.profil !== "propre") return `${nom} : répartition invalide.`;
-  if (ligne.mode === "ponctuel") return `${nom} : une modification de CA se saisit en euros (montants annuels) ou en %.`;
+  if (ligne.mode === "ponctuel") return `${nom} : une modification se saisit en euros (montants annuels) ou en %.`;
   if (!activite) return `${nom} : renseignez d'abord l'Activité actuelle.`;
   const ids = c.type === "lignes" ? (Array.isArray(c.ids) ? c.ids : null) : [];
-  if (!ids || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) return `${nom} : CA concerné invalide.`;
-  if (c.type === "lignes" && ids.length === 0) return `${nom} : choisissez le CA concerné.`;
+  if (!ids || ids.some((id) => typeof id !== "string") || new Set(ids).size !== ids.length) return `${nom} : ${concerne} invalide.`;
+  if (c.type === "lignes" && ids.length === 0) return `${nom} : choisissez la ${depense ? "dépense" : "ligne de CA"} concernée.`;
+  const visees: LigneStrategique[] = [];
   for (const id of ids) {
     const l = activite.lignes.find((x) => x.id === id);
-    if (!l) return `${nom} : un CA concerné de l'Activité actuelle est introuvable.`;
-    if (!estLigneCa(l)) return `${nom} : seules des lignes de chiffre d'affaires peuvent être modifiées.`;
+    if (!l) return `${nom} : ${depense ? "une dépense concernée" : "un CA concerné"} de l'Activité actuelle est introuvable.`;
+    if (!cibleCompatible(ligne, l)) return depense ? `${nom} : seules des dépenses peuvent être modifiées par une sortie.` : `${nom} : seules des lignes de chiffre d'affaires peuvent être modifiées.`;
+    visees.push(l);
+  }
+  if (depense) {
+    // Étage de la dépense modifiée, repris d'office : une hausse de frais RH dégrade leur étage.
+    const etages = new Set(visees.map((l) => l.etage));
+    if (etages.size > 1) return `${nom} : les dépenses modifiées doivent appartenir au même étage P&L.`;
+    ligne.etage = visees[0]?.etage ?? null;
   }
   const valeur: CibleCa = { type: c.type, ids: [...ids], profil: ligne.mode === "calcule" ? "cible" : c.profil };
   if (ligne.mode === "calcule") {
@@ -390,6 +418,9 @@ export function validerModele(
   if (!Array.isArray(m.lignes) || !Array.isArray(m.emprunts)) return { ok: false, erreur: "Modèle invalide." };
   if (m.lignes.length > 100 || m.emprunts.length > 20) return { ok: false, erreur: "Trop de lignes." };
   const signe = m.type === "scenario";
+  // Prise d'effet : scénario seulement (la Situation de base n'est jamais datée), 1er du mois.
+  const dateEffet = m.type === "scenario" ? m.dateEffet ?? null : null;
+  if (dateEffet !== null && !dateEffetValide(dateEffet)) return { ok: false, erreur: "Date de prise d'effet invalide (un mois, de 2000 à 2100)." };
   const activiteRef = activite && activite.id !== m.id ? activite : null;
   const externes = new Map<string, LigneStrategique>();
   for (const autre of societe) if (autre.id !== m.id) for (const l of autre.lignes ?? []) externes.set(l.id, l);
@@ -428,7 +459,13 @@ export function validerModele(
       montantInitial: l.montantInitial ?? null,
       cible: null,
       origine: null,
+      dateEffet: m.type === "scenario" ? l.dateEffet ?? null : null,
     };
+    if (ligne.dateEffet !== null && ligne.dateEffet !== undefined) {
+      if (!dateEffetValide(ligne.dateEffet)) return { ok: false, erreur: `${nom} : date de prise d'effet invalide.` };
+      if (dateEffet !== null && ligne.dateEffet < dateEffet) return { ok: false, erreur: `${nom} : sa prise d'effet ne peut pas précéder celle du scénario — une date de ligne ne peut que la retarder.` };
+      if (dateEffet !== null && ligne.dateEffet === dateEffet) ligne.dateEffet = null; // identique : héritée
+    }
     const erreurOrigine = validerOrigine(l.origine);
     if (typeof erreurOrigine === "string") return { ok: false, erreur: `${nom} : ${erreurOrigine}` };
     ligne.origine = erreurOrigine.valeur;
@@ -498,7 +535,7 @@ export function validerModele(
     if (!r || (r.type !== "charge_fixe" && r.type !== "rentree_reguliere") || typeof r.id !== "string" || !UUID.test(r.id)) return { ok: false, erreur: "Lignes retirées invalides." };
     if (!originesRetirees.some((x) => x.type === r.type && x.id === r.id)) originesRetirees.push({ type: r.type, id: r.id });
   }
-  const valide: ModeleStrategique = { ...m, lignes, position: Number.isInteger(m.position) ? m.position : 0, originesRetirees };
+  const valide: ModeleStrategique = { ...m, lignes, position: Number.isInteger(m.position) ? m.position : 0, originesRetirees, dateEffet };
 
   const cycle = cycleDependances(valide);
   if (cycle) return { ok: false, erreur: cycle.length <= 2 && cycle[0] === cycle[cycle.length - 1] ? `« ${cycle[0]} » : une ligne de CA ne peut pas se calculer sur un total qui la contient.` : `Dépendance circulaire : ${cycle.join(" → ")}.` };

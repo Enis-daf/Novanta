@@ -3,15 +3,21 @@ import {
   ApportsScenarios,
   Anomalie,
   calculerModele,
+  combinerSeries,
   detteRestante,
+  estLigneCa,
   FluxStrategique,
+  LigneStrategique,
   ModeleStrategique,
   modeleRenseigne,
+  moisEffet,
   niveauBfrResultat,
+  PalierBfr,
   ReferencesExternes,
   ResultatModele,
   scenariosRequis,
   Serie,
+  serieVide,
 } from "./strategieMoteur";
 
 // Consolidation tactique / Long terme. SEUL endroit qui décide quels flux comptent, et d'où ils
@@ -121,13 +127,60 @@ export function calculerEntreprise(modeles: ModeleStrategique[], fin: string, op
     for (const [id, serie] of resultat.attributions) apports.parLigne.set(id, [...(apports.parLigne.get(id) ?? []), serie]);
     if (resultat.horsLigne.points.length > 0) apports.horsLigne.push(resultat.horsLigne);
   }
-  const consolidee = activite ? calculerModele(activite, { fin: borne, reference, apports, externes }) : null;
+  const paliersBfr = activite?.bfr ? paliersBfrDates(activite, ordre, scenarios, borne, reference, externes) : undefined;
+  const consolidee = activite ? calculerModele(activite, { fin: borne, reference, apports, externes, paliersBfr }) : null;
   return {
     activite: consolidee,
     activiteReference: reference,
     scenarios,
     anomalies: [...(consolidee?.anomalies ?? []), ...[...scenarios.values()].flatMap((r) => r.anomalies)],
   };
+}
+
+/**
+ * BFR de l'Activité actuelle avec des scénarios datés : base du BFR sous les seuls effets déjà en
+ * vigueur, à chaque mois de prise d'effet (voir lib/strategieMoteur.ts::variationsBfr). Même moteur,
+ * mêmes séries de scénario : seules les contributions dont la prise d'effet n'est pas encore atteinte
+ * sont retirées. undefined : aucune date — calcul inchangé.
+ */
+function paliersBfrDates(
+  activite: ModeleStrategique,
+  ordre: ModeleStrategique[],
+  scenarios: Map<string, ResultatModele>,
+  borne: Date,
+  reference: ResultatModele | null,
+  externes: ReferencesExternes
+): PalierBfr[] | undefined {
+  const dates = new Set<string>();
+  for (const m of ordre) for (const l of m.lignes) {
+    const mois = moisEffet(m, l);
+    if (mois) dates.add(mois);
+  }
+  if (dates.size === 0) return undefined;
+  const enVigueur = (m: ModeleStrategique, l: LigneStrategique, jusqua: string) => {
+    const mois = moisEffet(m, l);
+    return mois === null || (jusqua !== "" && mois <= jusqua);
+  };
+  const apportsJusqua = (jusqua: string): ApportsScenarios => {
+    const apports: ApportsScenarios = { parLigne: new Map(), horsLigne: [] };
+    for (const m of ordre) {
+      const r = scenarios.get(m.id)!;
+      for (const l of m.lignes) {
+        if (!enVigueur(m, l, jusqua)) continue;
+        for (const [id, serie] of r.attributionsParLigne.get(l.id) ?? []) apports.parLigne.set(id, [...(apports.parLigne.get(id) ?? []), serie]);
+        if (!estLigneCa(l)) continue;
+        const propre = r.propres.get(l.id) ?? serieVide();
+        const attribue = r.attribuees.get(l.id);
+        const hors = attribue ? combinerSeries([{ serie: propre, coef: 1 }, { serie: attribue, coef: -1 }]) : propre;
+        if (hors.points.length > 0) apports.horsLigne.push(hors);
+      }
+    }
+    return apports;
+  };
+  return ["", ...[...dates].sort()].map((mois) => ({
+    mois,
+    base: calculerModele(activite, { fin: borne, reference, apports: apportsJusqua(mois), externes }).bfr?.base ?? serieVide(),
+  }));
 }
 
 function resultatsContributeurs(entreprise: ResultatEntreprise): ResultatModele[] {
@@ -321,21 +374,24 @@ export interface ImpactEconomique {
 
 const RUBRIQUES: RubriqueImpact[] = ["caAdditionnel", "autresEntrees", "entreesExistantes", "chargesExistantes", "chargesSpecifiques", "bfr", "financement"];
 
-function rubriqueDe(flux: FluxStrategique, scenarioId: string): RubriqueImpact | null {
+function rubriqueDe(flux: FluxStrategique, scenarioId: string, modifiantes: Set<string>): RubriqueImpact | null {
   const duScenario = flux.modeleId === scenarioId;
   if (flux.nature === "bfr") return "bfr";
   if (flux.nature === "emprunt_versement" || flux.nature === "emprunt_capital" || flux.nature === "emprunt_interets") return duScenario ? "financement" : null;
   if (flux.nature === "entree") return duScenario ? (flux.ca ? "caAdditionnel" : "autresEntrees") : "entreesExistantes";
-  return duScenario ? "chargesSpecifiques" : "chargesExistantes";
+  // Une sortie du scénario qui MODIFIE une dépense de l'Activité actuelle : impact sur une charge existante.
+  return duScenario && !modifiantes.has(flux.origineId) ? "chargesSpecifiques" : "chargesExistantes";
 }
 
 function impactEconomique(avec: ProjectionStrategique, sans: ProjectionStrategique, params: Omit<ParametresProjectionStrategique, "options">, scenarioId: string): ImpactEconomique {
   const fin = avec.mois[avec.mois.length - 1].fin;
   const annees = [...new Set(avec.mois.map((m) => m.cle.slice(0, 4)))];
   const rubriques = Object.fromEntries(RUBRIQUES.map((r) => [r, Object.fromEntries(annees.map((a) => [a, 0]))])) as Record<RubriqueImpact, Record<string, number>>;
+  const scenario = params.modeles.find((m) => m.id === scenarioId);
+  const modifiantes = new Set((scenario?.lignes ?? []).filter((l) => l.direction === "sortie" && l.cible && l.cible !== "aucune").map((l) => l.id));
   const cumuler = (flux: FluxStrategique[], signe: number) => {
     for (const f of flux) {
-      const rubrique = rubriqueDe(f, scenarioId);
+      const rubrique = rubriqueDe(f, scenarioId, modifiantes);
       const annee = f.date.slice(0, 4);
       if (!rubrique || !(annee in rubriques[rubrique])) continue;
       rubriques[rubrique][annee] += signe * f.montant;

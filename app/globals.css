@@ -6839,6 +6839,24 @@ button.passe-cible--lien:focus-visible,
   border: 0;
 }
 
+.strategie-sources__groupe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  flex-basis: 100%;
+}
+
+.strategie-sources__titre {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--couleur-texte-secondaire, var(--couleur-texte));
+}
+
 .strategie-sources__case {
   display: inline-flex;
   align-items: center;
@@ -7243,6 +7261,30 @@ button.passe-cible--lien:focus-visible,
 }
 .strategie-futur__detail {
   color: var(--couleur-texte-secondaire);
+}
+
+/* Long terme, scénario : garde-fou « nouvelle source calculée sur un CA existant » — filet rose
+   (alerte), texte courant, bouton de conversion isolé sous l'explication. */
+.strategie-intention {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.strategie-intention p,
+.strategie-intention ul {
+  margin: 0;
+}
+
+.strategie-intention ul {
+  padding-left: 18px;
+}
+
+/* Long terme : date de prise d'effet (scénario, ligne) — année puis mois, même gabarit que les autres sélecteurs. */
+.strategie-effet__choix {
+  display: flex;
+  gap: 6px;
 }
 
 /* ============================================================================================

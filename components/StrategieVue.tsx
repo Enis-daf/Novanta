@@ -12,6 +12,7 @@ import StrategieFiche from "@/components/StrategieFiche";
 import StrategieHistogramme from "@/components/StrategieHistogramme";
 import StrategiePnl from "@/components/StrategiePnl";
 import { pnlLongTerme } from "@/lib/strategiePnl";
+import { alerteIntention } from "@/lib/strategieIntention";
 import { composerPnlHybride, ConstatPasse, DonneesFuturPnl, entreesPnlHybride, ReponsePnlConstate } from "@/lib/pnlHybride";
 import { anneesProjection, CleIndicateur, indicateursAnnuels } from "@/lib/strategieIndicateurs";
 
@@ -316,7 +317,11 @@ export default function StrategieVue({ accessToken, soldeInitial, dateDepart, fl
                 <button type="button" className="strategie-scenario__nom" onClick={() => setOuvert(s)}>
                   {s.nom}
                 </button>
-                <span className="strategie-scenario__statut">{s.actif ? "Actif" : "Inactif"}</span>
+                <span className="strategie-scenario__statut">
+                  {s.actif ? "Actif" : "Inactif"}
+                  {s.dateEffet && ` · effet ${libelleMois(s.dateEffet.slice(0, 7))}`}
+                  {activite && s.lignes.some((l) => alerteIntention(l, activite)) && " · ligne à vérifier"}
+                </span>
               </li>
             ))}
           </ul>
