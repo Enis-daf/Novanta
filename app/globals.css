@@ -8098,3 +8098,514 @@ button.passe-cible--lien:focus-visible,
 .action-reprise .passe-message {
   margin: 0;
 }
+
+/* ============================================================================================
+   ACTION — onglet Tâches (components/ActionTaches.tsx, components/FicheTache.tsx). Même surface
+   que Suivi : filets clairs, titres à l'encre, rose réservé au bouton d'ajout et au badge « En
+   retard ». Le statut se lit par un petit carré (comme les statuts de chantier), pas par une bulle.
+   ============================================================================================ */
+
+.taches {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.taches-entete {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.taches-entete__titre {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--couleur-texte);
+}
+
+.taches-entete__aide {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.taches-entete .btn-add {
+  margin-top: 0;
+}
+
+.taches-filtres {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--couleur-bordure);
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+
+.taches-filtres .action-champ select,
+.taches-filtres .action-champ input {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.taches-filtres__recherche {
+  flex: 1 1 200px;
+}
+
+.taches-filtres__fin {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-bottom: 6px;
+}
+
+.taches-case {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--couleur-texte);
+  cursor: pointer;
+}
+
+.taches-erreur {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.taches-erreur .login-erreur {
+  margin: 0;
+}
+
+.taches-creation {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--couleur-bordure);
+  border-radius: var(--radius-md);
+  background: var(--couleur-fond);
+}
+
+.taches-creation__ligne {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.taches-creation__actions {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.taches-creation__actions .btn-add {
+  margin-top: 0;
+}
+
+.taches-table__defilement {
+  overflow-x: auto;
+}
+
+.taches-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.taches-table th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--couleur-filet);
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--couleur-texte-secondaire);
+  white-space: nowrap;
+}
+
+.taches-table td {
+  padding: 10px;
+  border-bottom: 1px solid var(--couleur-bordure);
+  vertical-align: top;
+  color: var(--couleur-texte);
+}
+
+.taches-table tbody tr:hover,
+.taches-table__ligne--ouverte {
+  background: var(--couleur-survol);
+}
+
+.taches-table__titre {
+  min-width: 240px;
+}
+
+.taches-table__ouvrir {
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  color: var(--couleur-texte);
+  cursor: pointer;
+}
+
+.taches-table__ouvrir:hover,
+.taches-table__ouvrir:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.taches-table__date {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.taches-table__chantier {
+  max-width: 220px;
+  color: var(--couleur-texte-option);
+}
+
+.taches-vide {
+  color: var(--couleur-texte-secondaire);
+}
+
+.taches-compte {
+  margin: 0;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.taches-statut {
+  white-space: nowrap;
+}
+
+.taches-statut::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border: 1px solid var(--couleur-texte);
+  border-radius: 1px;
+  vertical-align: 0;
+}
+
+.taches-statut--in_progress::before {
+  background: linear-gradient(to right, var(--couleur-texte) 50%, transparent 50%);
+}
+
+.taches-statut--waiting::before {
+  border-color: var(--couleur-texte-secondaire);
+  background: var(--couleur-texte-secondaire);
+}
+
+.taches-statut--to_review::before {
+  border-color: var(--couleur-texte);
+  border-style: dashed;
+}
+
+.taches-statut--done::before {
+  border-color: #0f766e;
+  background: #0f766e;
+}
+
+.taches-statut--done {
+  color: var(--couleur-texte-secondaire);
+}
+
+/* --- Fiche en panneau latéral --- */
+
+.fiche-tache__fond {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  justify-content: flex-end;
+  background: rgba(3, 10, 22, 0.24);
+}
+
+.fiche-tache {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, 100vw);
+  height: 100%;
+  overflow-y: auto;
+  background: var(--couleur-fond);
+  border-left: 1px solid var(--couleur-filet);
+  box-shadow: -12px 0 32px rgba(3, 10, 22, 0.12);
+  outline: none;
+}
+
+.fiche-tache__barre {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--couleur-bordure);
+  background: var(--couleur-fond);
+}
+
+.fiche-tache__surtitre {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--couleur-texte-secondaire);
+}
+
+.fiche-tache__fermer {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--couleur-bordure);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--couleur-texte);
+  cursor: pointer;
+}
+
+.fiche-tache__fermer:hover {
+  background: var(--couleur-survol);
+}
+
+.fiche-tache > .passe-message,
+.fiche-tache > .taches-erreur {
+  padding: var(--space-4);
+}
+
+.fiche-tache__titre {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.fiche-tache__contenu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+
+.fiche-tache__formulaire {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.fiche-tache__titre-champ {
+  font-size: 18px !important;
+  font-weight: 600;
+}
+
+.fiche-tache__grille {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+@media (max-width: 520px) {
+  .fiche-tache__grille {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.fiche-tache__formulaire input:disabled,
+.fiche-tache__formulaire select:disabled,
+.fiche-tache__formulaire textarea:disabled {
+  color: var(--couleur-texte-option);
+  background: var(--couleur-rail);
+}
+
+.fiche-tache__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.fiche-tache__actions .btn-add {
+  margin-top: 0;
+}
+
+.fiche-tache__meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.fiche-tache__archivee {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-left: 2px solid var(--couleur-texte);
+  background: var(--couleur-rail);
+  font-size: 13px;
+}
+
+.fiche-tache__archivee p {
+  margin: 0;
+}
+
+.fiche-tache__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--couleur-bordure);
+}
+
+.fiche-tache__section-titre {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--couleur-texte);
+}
+
+.fiche-tache__compteur {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--couleur-texte-secondaire);
+  font-variant-numeric: tabular-nums;
+}
+
+.fiche-tache__checklist,
+.fiche-tache__commentaires,
+.fiche-tache__historique {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.fiche-tache__checklist li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  padding: 6px 0;
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+
+.fiche-tache__element--fait .taches-case span {
+  color: var(--couleur-texte-secondaire);
+  text-decoration: line-through;
+}
+
+.fiche-tache__ligne-actions {
+  display: inline-flex;
+  gap: var(--space-2);
+}
+
+.fiche-tache__ligne-edition,
+.fiche-tache__ajout {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.fiche-tache__ligne-edition input,
+.fiche-tache__ajout input,
+.fiche-tache__nouveau-commentaire textarea,
+.fiche-tache__edition-commentaire textarea {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--couleur-bordure);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--couleur-fond);
+  color: var(--couleur-texte);
+}
+
+.fiche-tache__ligne-edition input:focus,
+.fiche-tache__ajout input:focus,
+.fiche-tache__nouveau-commentaire textarea:focus,
+.fiche-tache__edition-commentaire textarea:focus {
+  outline: none;
+  border-color: var(--couleur-accent);
+}
+
+.fiche-tache__commentaire {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--couleur-bordure);
+}
+
+.fiche-tache__commentaire-meta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.fiche-tache__commentaire-meta strong {
+  color: var(--couleur-texte);
+}
+
+.fiche-tache__commentaire-texte {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fiche-tache__nouveau-commentaire,
+.fiche-tache__edition-commentaire {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fiche-tache__historique li {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0 6px 10px;
+  border-left: 2px solid var(--couleur-bordure);
+}
+
+.fiche-tache__historique-texte {
+  font-size: 13px;
+  color: var(--couleur-texte);
+}
+
+.fiche-tache__historique-meta {
+  font-size: 11px;
+  color: var(--couleur-texte-secondaire);
+}
+
+.fiche-tache__zone-archivage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--couleur-bordure);
+  font-size: 12px;
+  color: var(--couleur-texte-secondaire);
+}
