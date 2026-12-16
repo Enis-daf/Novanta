@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { SelecteurResponsable } from "@/components/TachesPersonnes";
+import DocumentsTache from "@/components/DocumentsTache";
 import {
   LIBELLES_COMPTE,
   LIBELLES_PRIORITE,
@@ -351,6 +352,7 @@ function Contenu({
 
       <Dependances fiche={fiche} appel={appel} lectureSeule={archivee} relire={relire} ouvrir={ouvrir} />
       <Checklist tacheId={fiche.id} elements={fiche.checklist} appel={appel} lectureSeule={archivee} relire={relire} />
+      <DocumentsTache tacheId={fiche.id} appel={appel} lectureSeule={archivee} relire={relire} />
       <Commentaires tacheId={fiche.id} commentaires={fiche.commentaires} appel={appel} lectureSeule={archivee} relire={relire} />
 
       <section className="fiche-tache__section" aria-labelledby="fiche-tache-historique">

@@ -436,12 +436,12 @@ describe("garde-fous de code", () => {
   const fichiers = (dossier: string): string[] =>
     readdirSync(dossier).flatMap((n) => (statSync(join(dossier, n)).isDirectory() ? fichiers(join(dossier, n)) : [join(dossier, n)]));
 
-  test("chaque route /api/taches délègue à lib/tachesRoutes et n'est jamais mise en cache", () => {
+  test("chaque route /api/taches délègue à lib/tachesRoutes (documents d'une tâche : lib/documentsRoutes) et n'est jamais mise en cache", () => {
     const routesFichiers = fichiers(join(racine, "app/api/taches")).filter((f) => f.endsWith("route.ts"));
-    assert.equal(routesFichiers.length, 13);
+    assert.equal(routesFichiers.length, 15);
     for (const f of routesFichiers) {
       const src = readFileSync(f, "utf8");
-      assert.match(src, /from "@\/lib\/tachesRoutes"/, f);
+      assert.match(src, f.includes("/documents") ? /from "@\/lib\/documentsRoutes"/ : /from "@\/lib\/tachesRoutes"/, f);
       assert.match(src, /dynamic = "force-dynamic"/, f);
       assert.doesNotMatch(src, /supabase|\.rpc\(|\.from\(/i, f);
     }

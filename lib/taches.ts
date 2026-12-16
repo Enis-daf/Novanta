@@ -123,7 +123,9 @@ export type TypeEvenement =
   | "commentaire_modification"
   | "commentaire_suppression"
   | "dependance_ajout"
-  | "dependance_suppression";
+  | "dependance_suppression"
+  | "document_ajout"
+  | "document_retrait";
 
 export interface EvenementTache {
   id: number;

@@ -2,8 +2,11 @@ import Link from "next/link";
 import NavigationModules, { ModuleCockpit } from "@/components/NavigationModules";
 import MenuCompte from "@/components/MenuCompte";
 
+export const ROUTE_DOCUMENTS = "/documents";
+
 interface EnTeteCockpitProps {
-  moduleActif: ModuleCockpit;
+  // « documents » : la bibliothèque, ouverte depuis la tuile Documents (aucun module actif).
+  moduleActif: ModuleCockpit | "documents";
   // Absent tant que la session n'est pas là (Futur en mode local) : seul le titre est affiché.
   compte?: {
     email: string | undefined;
@@ -13,10 +16,11 @@ interface EnTeteCockpitProps {
 }
 
 // Titre de chaque module, sous la ligne de l'en-tête : même emplacement et même style pour tous.
-const TITRES_ECRAN: Record<ModuleCockpit, string> = {
+const TITRES_ECRAN: Record<ModuleCockpit | "documents", string> = {
   passe: "Analyse des flux de trésorerie",
   action: "Chantier de rentabilité",
   futur: "Projection de trésorerie",
+  documents: "Documents",
 };
 
 // En-tête commun aux modules (Passé, Action, Futur) : même titre, même navigation, mêmes actions de
@@ -36,12 +40,19 @@ export default function EnTeteCockpit({ moduleActif, compte }: EnTeteCockpitProp
         {compte && (
           <div className="page-intro__actions">
             <MenuCompte email={compte.email} onDeconnexion={compte.onDeconnexion} />
-            <NavigationModules moduleActif={moduleActif} passeDisponible={compte.passeDisponible} />
+            <NavigationModules moduleActif={moduleActif === "documents" ? null : moduleActif} passeDisponible={compte.passeDisponible} />
             <Link href="/account/billing" className="btn-secondaire">
               Abonnement
             </Link>
             <Link href="/account/integrations" className="btn-secondaire">
               Intégrations
+            </Link>
+            <Link
+              href={ROUTE_DOCUMENTS}
+              className="btn-secondaire"
+              aria-current={moduleActif === "documents" ? "page" : undefined}
+            >
+              Documents
             </Link>
           </div>
         )}

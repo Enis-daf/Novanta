@@ -4,7 +4,8 @@ import { ROUTE_ACTION, ROUTE_FUTUR, ROUTE_PASSE } from "@/lib/organizationModule
 export type ModuleCockpit = "passe" | "action" | "futur";
 
 interface NavigationModulesProps {
-  moduleActif: ModuleCockpit;
+  // null : page hors module (Documents) ; aucun bouton n'est affiché comme actif.
+  moduleActif: ModuleCockpit | null;
   // Entitlement "past" de l'organisation courante : si false, aucun bouton n'est affiché (jamais
   // de bouton désactivé, et pas de bouton "Futur" seul sans rien vers quoi basculer). Action lit
   // les données du module Passé : il suit le même entitlement.
