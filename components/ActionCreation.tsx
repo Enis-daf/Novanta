@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import {
+  BesoinsDonnees,
+  besoinsDonnees,
   CATALOGUE_KPI,
   CleKpiAuto,
   CLE_PERSONNALISE,
@@ -26,6 +28,7 @@ import {
   TypePeriode,
 } from "@/lib/actionChantier";
 import { KpiALancer } from "@/lib/actionRepository";
+import { DroitsDecision, indicateurAutorise, Operateur, OPERATEURS, PreparationSuivi } from "@/lib/actionDecision";
 import { ConfigExercice } from "@/lib/fiscalPeriods";
 import { MENTION_HT_ESTIME, MENTION_TTC } from "@/lib/format";
 import { Periode } from "@/lib/pastTransactions";
@@ -53,9 +56,13 @@ interface ActionCreationProps {
   aujourdhui: string;
   exercice: ConfigExercice;
   // Données du module Passé sur une fenêtre donnée (références historiques).
-  chargerDonnees: (fenetre: Periode, avecBfr: boolean) => Promise<{ donnees: DonneesPasse; axeAConfigurer: boolean }>;
+  chargerDonnees: (fenetre: Periode, besoins: BesoinsDonnees) => Promise<{ donnees: DonneesPasse; axeAConfigurer: boolean }>;
   lancer: (chantier: ChantierALancer) => Promise<void>;
   annuler?: () => void;
+  // Dossier de décision : priorité, changement, indicateurs et seuils proposés à la reprise.
+  preparation?: PreparationSuivi | null;
+  // Offre : indicateurs du catalogue commun ouverts (même règle que Décision). Absent : tous.
+  droits?: DroitsDecision;
 }
 
 interface SaisiePersonnalisee {
@@ -72,17 +79,23 @@ function lireNombre(saisie: string): number | null {
 }
 
 function uniteSaisie(cle: CleKpiAuto): string {
-  return CATALOGUE_KPI[cle].unite === "pct" ? "%" : "€";
+  const unite = CATALOGUE_KPI[cle].unite;
+  return unite === "pct" ? "%" : unite === "jours" ? "j" : "€";
 }
 
-export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, lancer, annuler }: ActionCreationProps) {
+export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, lancer, annuler, preparation = null, droits }: ActionCreationProps) {
   const [etape, setEtape] = useState(0);
-  const [titre, setTitre] = useState("");
-  const [changement, setChangement] = useState("");
+  // Reprise du dossier de décision : la décision retenue devient la priorité, sans ressaisie.
+  const [titre, setTitre] = useState(preparation?.titre ?? "");
+  const [changement, setChangement] = useState(preparation?.changement ?? "");
   const [typePeriode, setTypePeriode] = useState<TypePeriode>("quarter");
   const [choixPeriode, setChoixPeriode] = useState<"en_cours" | "suivante">("en_cours");
   const [choix, setChoix] = useState<ChoixKpi[]>([]);
   const [cibles, setCibles] = useState<Record<string, string>>({});
+  // Sens choisi par l'utilisateur pour un indicateur sans sens évident (dettes, délai fournisseurs).
+  const [sensChoisis, setSensChoisis] = useState<Partial<Record<CleKpiAuto, Sens>>>({});
+  const sensDe = (cle: CleKpiAuto): Sens => sensChoisis[cle] ?? CATALOGUE_KPI[cle].sens;
+  const autorise = (cle: CleKpiAuto) => (droits ? indicateurAutorise(cle, droits) : true);
   const [personnalise, setPersonnalise] = useState<SaisiePersonnalisee>({ nom: "", unite: "", sens: "up", reference: "" });
   const [tentative, setTentative] = useState(false);
   const [lancement, setLancement] = useState<{ enCours: boolean; erreur: string | null }>({ enCours: false, erreur: null });
@@ -110,7 +123,7 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
     setReferences((r) => ({ ...r, etat: "chargement" }));
     const debutFenetre = `${Number(periode.debut.slice(0, 4)) - 1}${periode.debut.slice(4)}`;
     const finFenetre = periode.debut <= aujourdhui ? periode.debut : aujourdhui;
-    chargerDonnees({ debut: debutFenetre, fin: finFenetre }, clesAuto.includes("bfr"))
+    chargerDonnees({ debut: debutFenetre, fin: finFenetre }, besoinsDonnees(clesAuto))
       .then(({ donnees, axeAConfigurer }) => {
         if (annule) return;
         const parCle: Partial<Record<CleKpiAuto, ReferenceProposee>> = {};
@@ -129,6 +142,17 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [etape, cleReferences]);
+
+  // Indicateurs du dossier de décision proposés à la reprise (jamais cochés d'office).
+  const repris = (preparation?.indicateurs ?? []).filter(autorise);
+  const autres = CLES_KPI_AUTO.filter((cle) => autorise(cle) && !repris.includes(cle));
+  const reprendreIndicateurs = () =>
+    setChoix((courant) => {
+      // Ajoutés aux choix déjà faits, dans la limite des 3 indicateurs : rien n'est décoché.
+      let suivant = courant;
+      for (const cle of repris) if (peutAjouterKpi(suivant, cle)) suivant = [...suivant, { cle }];
+      return suivant;
+    });
 
   const basculer = (cle: ChoixKpi["cle"]) => {
     setChoix((courant) => (courant.some((c) => c.cle === cle) ? courant.filter((c) => c.cle !== cle) : peutAjouterKpi(courant, cle) ? [...courant, { cle }] : courant));
@@ -153,11 +177,12 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
         continue;
       }
       const reference = references.parCle[cle]?.valeur ?? null;
-      const e = erreurCible(lireNombre(cibles[cle] ?? ""), CATALOGUE_KPI[cle].sens, reference, CATALOGUE_KPI[cle].nature);
+      const e = erreurCible(lireNombre(cibles[cle] ?? ""), sensDe(cle), reference, CATALOGUE_KPI[cle].nature, CATALOGUE_KPI[cle].unite);
       if (e) erreurs[cle] = e;
     }
     return erreurs;
-  }, [choix, cibles, personnalise, references.parCle]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [choix, cibles, personnalise, references.parCle, sensChoisis]);
 
   const erreurEtape = [erreurPriorite, null, erreurKpis, Object.keys(erreursObjectifs).length > 0 || references.etat !== "pret" ? "incomplet" : null][etape];
 
@@ -191,7 +216,7 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
         cle,
         nomPersonnalise: null,
         unitePersonnalisee: null,
-        sens: CATALOGUE_KPI[cle].sens,
+        sens: sensDe(cle),
         reference: { valeur: ref.valeur, libelle: ref.libelle, origine: ref.origine, periode: ref.periode },
         cible: lireNombre(cibles[cle] ?? "") as number,
       };
@@ -237,6 +262,11 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
               onChange={(e) => setChangement(e.target.value)}
             />
           </div>
+          {preparation && (preparation.titre || preparation.changement) && (
+            <p className="passe-message">
+              Repris de votre dossier de décision{preparation.validee ? "" : " (en préparation)"} : modifiable ici.
+            </p>
+          )}
           <p className="passe-message">Un seul chantier à la fois : LE changement prioritaire pour la rentabilité.</p>
         </div>
       )}
@@ -281,23 +311,37 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
           <p className="action-compteur">
             {choix.length} / {NOMBRE_KPI} indicateurs · au plus 1 personnalisé (saisie manuelle)
           </p>
+          {repris.length > 0 && (
+            <div className="action-reprise">
+              <p className="passe-message">
+                Indicateurs de votre dossier de décision : {repris.map((cle) => CATALOGUE_KPI[cle].libelle).join(", ")}. Un indicateur qui justifie d'agir ne
+                mesure pas forcément l'effet du chantier : reprenez-les ou choisissez-en d'autres.
+              </p>
+              <div>
+                <button type="button" className="btn-secondaire" onClick={reprendreIndicateurs}>
+                  Reprendre ceux du dossier ({Math.min(repris.length, NOMBRE_KPI)})
+                </button>
+              </div>
+            </div>
+          )}
           <div className="action-familles">
+            {repris.length > 0 && (
+              <fieldset className="action-famille action-famille--large">
+                <legend>Utilisés dans la décision</legend>
+                {repris.map((cle) => (
+                  <OptionKpi key={cle} cle={cle} choix={choix} basculer={basculer} />
+                ))}
+              </fieldset>
+            )}
+            {repris.length > 0 && <p className="action-familles__titre">Autres indicateurs</p>}
             {(["performance", "bfr"] as const).map((famille) => (
               <fieldset key={famille} className="action-famille">
                 <legend>{LIBELLES_FAMILLE[famille]}</legend>
-                {CLES_KPI_AUTO.filter((cle) => CATALOGUE_KPI[cle].famille === famille).map((cle) => {
-                  const coche = choix.some((c) => c.cle === cle);
-                  const possible = coche || peutAjouterKpi(choix, cle);
-                  return (
-                    <label key={cle} className={`action-option${coche ? " action-option--choisie" : ""}${possible ? "" : " action-option--inactive"}`}>
-                      <input type="checkbox" checked={coche} disabled={!possible} onChange={() => basculer(cle)} />
-                      <span className="action-option__texte">
-                        <strong>{CATALOGUE_KPI[cle].libelle}</strong>
-                        <span>{CATALOGUE_KPI[cle].description}</span>
-                      </span>
-                    </label>
-                  );
-                })}
+                {autres
+                  .filter((cle) => CATALOGUE_KPI[cle].famille === famille)
+                  .map((cle) => (
+                    <OptionKpi key={cle} cle={cle} choix={choix} basculer={basculer} />
+                  ))}
                 {KPI_NON_DISPONIBLES.filter((k) => k.famille === famille).map((k) => (
                   <div key={k.libelle} className="action-option action-option--indisponible" aria-disabled="true">
                     <input type="checkbox" disabled aria-label={`${k.libelle} — indisponible`} />
@@ -361,6 +405,9 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
                     }
                     key={cle}
                     cle={cle}
+                    seuilDecision={preparation?.seuils[cle] ?? null}
+                    sens={sensDe(cle)}
+                    onSens={(s) => setSensChoisis((c) => ({ ...c, [cle]: s }))}
                     reference={references.parCle[cle]}
                     cible={cibles[cle] ?? ""}
                     onCible={(v) => setCibles((c) => ({ ...c, [cle]: v }))}
@@ -403,6 +450,21 @@ export default function ActionCreation({ aujourdhui, exercice, chargerDonnees, l
   );
 }
 
+/** Un indicateur du catalogue commun, à cocher (jamais coché d'office). */
+function OptionKpi({ cle, choix, basculer }: { cle: CleKpiAuto; choix: ChoixKpi[]; basculer: (cle: CleKpiAuto) => void }) {
+  const coche = choix.some((c) => c.cle === cle);
+  const possible = coche || peutAjouterKpi(choix, cle);
+  return (
+    <label className={`action-option${coche ? " action-option--choisie" : ""}${possible ? "" : " action-option--inactive"}`}>
+      <input type="checkbox" checked={coche} disabled={!possible} onChange={() => basculer(cle)} />
+      <span className="action-option__texte">
+        <strong>{CATALOGUE_KPI[cle].libelle}</strong>
+        <span>{CATALOGUE_KPI[cle].description}</span>
+      </span>
+    </label>
+  );
+}
+
 function ObjectifAuto({
   cle,
   reference,
@@ -410,7 +472,13 @@ function ObjectifAuto({
   cible,
   onCible,
   erreur,
+  seuilDecision = null,
+  sens,
+  onSens,
 }: {
+  seuilDecision?: { operateur: Operateur; seuil: number } | null;
+  sens: Sens;
+  onSens: (sens: Sens) => void;
   cle: CleKpiAuto;
   reference: ReferenceProposee | undefined;
   libelleReference: string | null;
@@ -420,15 +488,26 @@ function ObjectifAuto({
 }) {
   const definition = CATALOGUE_KPI[cle];
   const id = `action-cible-${cle}`;
-  const mention = cle === "bfr" ? "HT" : definition.base === "ttc" ? MENTION_TTC : MENTION_HT_ESTIME;
+  const mention = definition.famille === "bfr" ? "HT" : definition.base === "ttc" ? MENTION_TTC : MENTION_HT_ESTIME;
+  const plafond = definition.nature === "cumulatif" && sens === "down";
   return (
     <div className="action-objectif">
       <p className="action-objectif__nom">
         <strong>{definition.libelle}</strong>
         <span className="action-kpi__mention">
-          {mention} · {definition.sens === "up" ? "plus haut = mieux" : "plus bas = mieux"}
+          {mention}
+          {definition.sensAuChoix ? "" : ` · ${sens === "up" ? "plus haut = mieux" : "plus bas = mieux"}`}
         </span>
       </p>
+      {definition.sensAuChoix && (
+        <div className="action-champ action-champ--ligne">
+          <label htmlFor={`action-sens-${cle}`}>Sens souhaité</label>
+          <select id={`action-sens-${cle}`} value={sens} onChange={(e) => onSens(e.target.value as Sens)}>
+            <option value="up">Plus haut = mieux</option>
+            <option value="down">Plus bas = mieux</option>
+          </select>
+        </div>
+      )}
       {reference && reference.valeur !== null ? (
         <p className="action-objectif__reference">
           Référence : <strong>{formatValeurKpi(reference.valeur, definition.unite)}</strong> — {libelleReference ?? reference.libelle}
@@ -442,11 +521,24 @@ function ObjectifAuto({
           {a}
         </p>
       ))}
-      {definition.nature === "cumulatif" && (
-        <p className="passe-message">Montant total visé sur la période. La progression se lit en cumul, depuis zéro.</p>
+      {definition.nature === "cumulatif" &&
+        (plafond ? (
+          <p className="passe-message">Plafond : montant total à ne pas dépasser sur la période. Le suivi dit la part du plafond consommée.</p>
+        ) : (
+          <p className="passe-message">Montant total visé sur la période. La progression se lit en cumul, depuis zéro.</p>
+        ))}
+      {seuilDecision && (
+        // Un seuil de décision n'est pas un objectif : il n'est repris que si l'utilisateur le veut.
+        <p className="passe-message">
+          Seuil retenu dans votre décision : {OPERATEURS.find((o) => o.cle === seuilDecision.operateur)?.libelle}{" "}
+          {formatValeurKpi(seuilDecision.seuil, definition.unite)} — un critère de décision, pas forcément un objectif.{" "}
+          <button type="button" className="action-lien-secondaire" onClick={() => onCible(String(seuilDecision.seuil).replace(".", ","))}>
+            Le reprendre comme objectif
+          </button>
+        </p>
       )}
       <div className="action-champ action-champ--ligne">
-        <label htmlFor={id}>Objectif</label>
+        <label htmlFor={id}>{plafond ? "Plafond" : "Objectif"}</label>
         <span className="action-champ-unite">
           <input id={id} type="text" inputMode="decimal" value={cible} onChange={(e) => onCible(e.target.value)} aria-invalid={Boolean(erreur)} />
           <span>{uniteSaisie(cle)}</span>
