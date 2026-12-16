@@ -13,7 +13,9 @@ import {
   type EvenementTache,
   type FicheTache,
   type FiltresTaches,
+  type Personne,
   type Tache,
+  type TacheLiee,
 } from "./taches";
 
 export interface ContexteTaches {
@@ -89,6 +91,11 @@ const FONCTIONS = [
   "taches_commentaire_ajouter",
   "taches_commentaire_modifier",
   "taches_commentaire_supprimer",
+  "taches_personne_creer",
+  "taches_personne_modifier",
+  "taches_personne_archiver",
+  "taches_dependance_ajouter",
+  "taches_dependance_supprimer",
 ] as const;
 export type FonctionTaches = (typeof FONCTIONS)[number];
 
@@ -112,7 +119,7 @@ export async function ecrire<T = unknown>(ctx: ContexteTaches, fonction: Fonctio
 // ---------------------------------------------------------------------------------------------
 
 const COLONNES_TACHE =
-  "id, title, description, status, priority, assignee, start_date, due_date, initiative_id, position, completed_at, archived_at, created_by_kind, created_at, updated_at, initiative:action_initiatives(id, title, status)";
+  "id, title, description, status, priority, assignee_person_id, start_date, due_date, initiative_id, position, completed_at, archived_at, created_by_kind, created_at, updated_at, initiative:action_initiatives(id, title, status)";
 
 interface LigneTache {
   id: string;
@@ -120,7 +127,7 @@ interface LigneTache {
   description: string;
   status: Tache["statut"];
   priority: Tache["priorite"];
-  assignee: Tache["attribution"];
+  assignee_person_id: string | null;
   start_date: string | null;
   due_date: string | null;
   initiative_id: string | null;
@@ -133,7 +140,7 @@ interface LigneTache {
   initiative: { id: string; title: string; status: ChantierLie["statut"] } | { id: string; title: string; status: ChantierLie["statut"] }[] | null;
 }
 
-function versTache(l: LigneTache): Tache {
+function versTache(l: LigneTache, predecesseurs: string[] = []): Tache {
   const chantier = Array.isArray(l.initiative) ? (l.initiative[0] ?? null) : l.initiative;
   return {
     id: l.id,
@@ -141,7 +148,8 @@ function versTache(l: LigneTache): Tache {
     description: l.description,
     statut: l.status,
     priorite: l.priority,
-    attribution: l.assignee,
+    responsable: l.assignee_person_id,
+    predecesseurs,
     debut: l.start_date,
     echeance: l.due_date,
     chantier: l.initiative_id && chantier ? { id: chantier.id, titre: chantier.title, statut: chantier.status } : null,
@@ -163,8 +171,8 @@ export async function listerTaches(ctx: ContexteTaches, filtres: FiltresTaches):
   q = filtres.archivees ? q.not("archived_at", "is", null) : q.is("archived_at", null);
   if (filtres.statuts.length) q = q.in("status", filtres.statuts);
   if (filtres.priorites.length) q = q.in("priority", filtres.priorites);
-  if (filtres.attribution === "aucune") q = q.is("assignee", null);
-  else if (filtres.attribution) q = q.eq("assignee", filtres.attribution);
+  if (filtres.responsable === "aucun") q = q.is("assignee_person_id", null);
+  else if (filtres.responsable) q = q.eq("assignee_person_id", filtres.responsable);
   if (filtres.chantier === "aucun") q = q.is("initiative_id", null);
   else if (filtres.chantier) q = q.eq("initiative_id", filtres.chantier);
   if (filtres.sansEcheance) q = q.is("due_date", null);
@@ -172,8 +180,27 @@ export async function listerTaches(ctx: ContexteTaches, filtres: FiltresTaches):
   if (filtres.echeanceAu) q = q.lte("due_date", filtres.echeanceAu);
   const { data, error } = await q.order("position").order("created_at").order("id").limit(LIMITES.liste + 1);
   if (error) echecLecture(error);
-  const lignes = (data ?? []) as unknown as LigneTache[];
-  return { taches: lignes.slice(0, LIMITES.liste).map(versTache), tronquee: lignes.length > LIMITES.liste };
+  const lignes = ((data ?? []) as unknown as LigneTache[]).slice(0, LIMITES.liste + 1);
+  const gardees = lignes.slice(0, LIMITES.liste);
+  const predecesseurs = await lirePredecesseurs(ctx, gardees.map((l) => l.id));
+  return { taches: gardees.map((l) => versTache(l, predecesseurs.get(l.id) ?? [])), tronquee: lignes.length > LIMITES.liste };
+}
+
+/** Prédécesseurs des tâches données, par successeur (dépendances de la même société uniquement). */
+async function lirePredecesseurs(ctx: ContexteTaches, ids: string[]): Promise<Map<string, string[]>> {
+  const parTache = new Map<string, string[]>();
+  if (!ids.length) return parTache;
+  const { data, error } = await ctx.admin
+    .from("task_dependencies")
+    .select("predecessor_id, successor_id")
+    .eq("organization_id", ctx.societeId)
+    .in("successor_id", ids)
+    .limit(ids.length * 50);
+  if (error) echecLecture(error);
+  for (const d of (data ?? []) as { predecessor_id: string; successor_id: string }[]) {
+    parTache.set(d.successor_id, [...(parTache.get(d.successor_id) ?? []), d.predecessor_id]);
+  }
+  return parTache;
 }
 
 /** Fiche complète, ou null si la tâche n'existe pas dans cette société. */
@@ -183,7 +210,7 @@ export async function lireFiche(ctx: ContexteTaches, tacheId: string): Promise<F
   if (!data) return null;
   const tache = versTache(data as unknown as LigneTache);
 
-  const [checklist, commentaires, historique] = await Promise.all([
+  const [checklist, commentaires, historique, liens] = await Promise.all([
     ctx.admin
       .from("task_checklist_items")
       .select("id, label, done, position")
@@ -204,11 +231,32 @@ export async function lireFiche(ctx: ContexteTaches, tacheId: string): Promise<F
       .eq("task_id", tacheId)
       .order("id")
       .limit(1000),
+    ctx.admin
+      .from("task_dependencies")
+      .select("predecessor_id, successor_id")
+      .eq("organization_id", ctx.societeId)
+      .or(`predecessor_id.eq.${tacheId},successor_id.eq.${tacheId}`)
+      .limit(500),
   ]);
-  for (const r of [checklist, commentaires, historique]) if (r.error) echecLecture(r.error);
+  for (const r of [checklist, commentaires, historique, liens]) if (r.error) echecLecture(r.error);
+
+  const couples = (liens.data ?? []) as { predecessor_id: string; successor_id: string }[];
+  const idsLies = [...new Set(couples.map((d) => (d.successor_id === tacheId ? d.predecessor_id : d.successor_id)))];
+  const lies = new Map<string, TacheLiee>();
+  if (idsLies.length) {
+    const r = await ctx.admin.from("tasks").select("id, title, status, archived_at").eq("organization_id", ctx.societeId).in("id", idsLies);
+    if (r.error) echecLecture(r.error);
+    for (const t of (r.data ?? []) as { id: string; title: string; status: Tache["statut"]; archived_at: string | null }[]) {
+      lies.set(t.id, { id: t.id, titre: t.title, statut: t.status, archivee: t.archived_at !== null });
+    }
+  }
+  const liees = (ids: string[]) => ids.map((id) => lies.get(id)).filter((t): t is TacheLiee => Boolean(t));
 
   return {
     ...tache,
+    predecesseurs: couples.filter((d) => d.successor_id === tacheId).map((d) => d.predecessor_id),
+    dependDe: liees(couples.filter((d) => d.successor_id === tacheId).map((d) => d.predecessor_id)),
+    bloque: liees(couples.filter((d) => d.predecessor_id === tacheId).map((d) => d.successor_id)),
     checklist: ((checklist.data ?? []) as { id: string; label: string; done: boolean; position: number }[]).map(
       (e): ElementChecklist => ({ id: e.id, libelle: e.label, fait: e.done, position: e.position })
     ),
@@ -240,4 +288,24 @@ export async function listerChantiers(ctx: ContexteTaches): Promise<ChantierLie[
     .limit(100);
   if (error) echecLecture(error);
   return ((data ?? []) as { id: string; title: string; status: ChantierLie["statut"] }[]).map((c) => ({ id: c.id, titre: c.title, statut: c.status }));
+}
+
+/** Personnes de la société, archivées comprises (pour afficher le responsable des anciennes tâches). */
+export async function listerPersonnes(ctx: ContexteTaches): Promise<Personne[]> {
+  const { data, error } = await ctx.admin
+    .from("task_people")
+    .select("id, first_name, last_name, initials, color, archived_at")
+    .eq("organization_id", ctx.societeId)
+    .order("first_name")
+    .order("last_name")
+    .limit(200);
+  if (error) echecLecture(error);
+  return ((data ?? []) as { id: string; first_name: string; last_name: string; initials: string; color: Personne["couleur"]; archived_at: string | null }[]).map((p) => ({
+    id: p.id,
+    prenom: p.first_name,
+    nom: p.last_name,
+    initiales: p.initials,
+    couleur: p.color,
+    archivee: p.archived_at !== null,
+  }));
 }

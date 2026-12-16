@@ -1,12 +1,12 @@
 // Espace client · Tâches, côté écran : filtres de la liste, dates, libellés de l'historique et
 // client des routes /api/taches. Pur (aucun import navigateur) : testé dans lib/tachesAffichage.test.ts.
 import {
-  LIBELLES_ATTRIBUTION,
   LIBELLES_PRIORITE,
   LIBELLES_STATUT,
+  nomComplet,
   STATUTS_TACHE,
-  type Attribution,
   type EvenementTache,
+  type Personne,
   type PrioriteTache,
   type StatutTache,
   type Tache,
@@ -69,7 +69,8 @@ export type FiltreEcheance = "" | "retard" | "semaine" | "mois" | "sans";
 
 export interface FiltresEcran {
   statut: StatutTache | "";
-  attribution: Attribution | "aucune" | "";
+  /** "" : tous ; "aucun" : sans responsable ; sinon identifiant de personne. */
+  responsable: string;
   priorite: PrioriteTache | "";
   echeance: FiltreEcheance;
   /** "" : tous ; "aucun" : sans chantier ; sinon identifiant. */
@@ -81,7 +82,7 @@ export interface FiltresEcran {
 
 export const FILTRES_ECRAN_VIDES: FiltresEcran = {
   statut: "",
-  attribution: "",
+  responsable: "",
   priorite: "",
   echeance: "",
   chantier: "",
@@ -101,7 +102,7 @@ export function parametresFiltres(f: FiltresEcran, aujourdhui: string): string {
   } else if (f.statut) {
     p.set("statut", f.statut);
   }
-  if (f.attribution) p.set("attribution", f.attribution);
+  if (f.responsable) p.set("responsable", f.responsable);
   if (f.priorite) p.set("priorite", f.priorite);
   if (f.chantier) p.set("chantier", f.chantier);
   if (f.echeance === "semaine") {
@@ -150,6 +151,7 @@ const LIBELLES_CHAMP: Record<string, string> = {
   description: "description",
   priority: "priorité",
   assignee: "attribution",
+  assignee_person_id: "responsable",
   start_date: "début",
   due_date: "échéance",
 };
@@ -157,16 +159,22 @@ const LIBELLES_CHAMP: Record<string, string> = {
 const texte = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
 const guillemets = (v: unknown): string => (texte(v) ? ` « ${v} »` : "");
 
-function libelleValeur(champ: string, valeur: unknown): string {
+const ANCIENNES_ATTRIBUTIONS: Record<string, string> = { client: "Client", novanta: "Novanta" };
+
+function libelleValeur(champ: string, valeur: unknown, personnes: ReadonlyMap<string, Personne>): string {
   if (valeur === null || valeur === undefined || valeur === "") return "—";
   if (champ === "priority") return LIBELLES_PRIORITE[valeur as PrioriteTache] ?? String(valeur);
-  if (champ === "assignee") return LIBELLES_ATTRIBUTION[valeur as Attribution] ?? String(valeur);
+  if (champ === "assignee") return ANCIENNES_ATTRIBUTIONS[String(valeur)] ?? String(valeur);
+  if (champ === "assignee_person_id") {
+    const p = personnes.get(String(valeur));
+    return p ? nomComplet(p) : "personne supprimée";
+  }
   if (champ === "start_date" || champ === "due_date") return dateFr(String(valeur));
   return String(valeur);
 }
 
 /** Phrase d'une ligne d'historique. Les détails viennent de la base : lus défensivement. */
-export function libelleEvenement(e: Pick<EvenementTache, "type" | "details">): string {
+export function libelleEvenement(e: Pick<EvenementTache, "type" | "details">, personnes: ReadonlyMap<string, Personne> = new Map()): string {
   const d = e.details ?? {};
   switch (e.type) {
     case "creation":
@@ -184,7 +192,7 @@ export function libelleEvenement(e: Pick<EvenementTache, "type" | "details">): s
       // Une seule valeur courte modifiée : on montre l'avant et l'après ; sinon la liste des champs.
       if (champs.length === 1 && champs[0] !== "description") {
         const c = champs[0];
-        return `${majuscule(LIBELLES_CHAMP[c] ?? c)} : ${libelleValeur(c, avant[c])} → ${libelleValeur(c, apres[c])}`;
+        return `${majuscule(LIBELLES_CHAMP[c] ?? c)} : ${libelleValeur(c, avant[c], personnes)} → ${libelleValeur(c, apres[c], personnes)}`;
       }
       return `Modifié : ${champs.map((c) => LIBELLES_CHAMP[c] ?? c).join(", ")}`;
     }
@@ -210,9 +218,17 @@ export function libelleEvenement(e: Pick<EvenementTache, "type" | "details">): s
       return "Commentaire modifié";
     case "commentaire_suppression":
       return "Commentaire supprimé";
+    case "dependance_ajout":
+      return d.sens === "successeur" ? `${titreOu(d.titre)} dépend désormais de cette tâche` : `Dépend désormais de ${titreOu(d.titre)}`;
+    case "dependance_suppression":
+      return d.sens === "successeur" ? `${titreOu(d.titre)} ne dépend plus de cette tâche` : `Ne dépend plus de ${titreOu(d.titre)}`;
     default:
       return "Événement";
   }
+}
+
+function titreOu(v: unknown): string {
+  return texte(v) ? `« ${v} »` : "une tâche";
 }
 
 function majuscule(s: string): string {
@@ -272,7 +288,7 @@ export interface ValeursFiche {
   description: string;
   statut: StatutTache;
   priorite: PrioriteTache;
-  attribution: Attribution | null;
+  responsable: string | null;
   debut: string | null;
   echeance: string | null;
   chantier: string | null;
@@ -284,7 +300,7 @@ export function valeursDeTache(t: Tache): ValeursFiche {
     description: t.description,
     statut: t.statut,
     priorite: t.priorite,
-    attribution: t.attribution,
+    responsable: t.responsable,
     debut: t.debut,
     echeance: t.echeance,
     chantier: t.chantier?.id ?? null,
@@ -299,4 +315,156 @@ export function differences(avant: ValeursFiche, apres: ValeursFiche): Partial<V
     if (a !== b) (sortie as Record<string, unknown>)[cle] = b;
   }
   return sortie;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Blocages (dépendances fin-début)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Prédécesseurs non terminés d'une tâche, parmi les tâches connues. Une tâche terminée n'est plus
+ * bloquée. Un prédécesseur absent de la liste (archivé, filtré) ne bloque pas l'affichage.
+ */
+export function bloquants<T extends Pick<Tache, "id" | "statut" | "predecesseurs">>(tache: T, parId: ReadonlyMap<string, T>): T[] {
+  if (tache.statut === "done") return [];
+  return tache.predecesseurs.map((id) => parId.get(id)).filter((p): p is T => Boolean(p) && p!.statut !== "done");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Kanban : colonnes, rang de dépôt, déplacement optimiste
+// ---------------------------------------------------------------------------------------------
+
+export function colonnesKanban<T extends Pick<Tache, "statut" | "position" | "creeLe">>(taches: T[]): Record<StatutTache, T[]> {
+  const colonnes = Object.fromEntries(STATUTS_TACHE.map((s) => [s, [] as T[]])) as Record<StatutTache, T[]>;
+  for (const t of trierTaches(taches)) colonnes[t.statut].push(t);
+  return colonnes;
+}
+
+/**
+ * Rang attendu par POST /api/taches/[id]/deplacer : place dans la colonne cible, la tâche déplacée
+ * exclue. `avant` : carte devant laquelle on dépose (null = en fin de colonne).
+ */
+export function rangDepot(idsColonne: string[], deplacee: string, avant: string | null): number {
+  const autres = idsColonne.filter((id) => id !== deplacee);
+  // Déposée devant elle-même : sa place ne change pas.
+  if (avant === deplacee) return Math.max(0, idsColonne.indexOf(deplacee));
+  if (avant === null) return autres.length;
+  const i = autres.indexOf(avant);
+  return i < 0 ? autres.length : i;
+}
+
+/** Même calcul que taches_deplacer, appliqué localement pour un affichage immédiat. */
+export function appliquerDeplacement<T extends Pick<Tache, "id" | "statut" | "position" | "creeLe" | "termineeLe">>(
+  taches: T[],
+  id: string,
+  statut: StatutTache,
+  rang: number,
+  maintenant: string = new Date().toISOString()
+): T[] {
+  const deplacee = taches.find((t) => t.id === id);
+  if (!deplacee) return taches;
+  const colonnes = colonnesKanban(taches.filter((t) => t.id !== id));
+  const cible = [...colonnes[statut]];
+  cible.splice(Math.min(Math.max(rang, 0), cible.length), 0, deplacee);
+  const nouvelles = new Map<string, Partial<T>>();
+  cible.forEach((t, i) => nouvelles.set(t.id, { position: i } as Partial<T>));
+  if (deplacee.statut !== statut) colonnes[deplacee.statut].forEach((t, i) => nouvelles.set(t.id, { position: i } as Partial<T>));
+  const termineeLe = statut === "done" ? deplacee.termineeLe ?? maintenant : null;
+  return taches.map((t) =>
+    t.id === id ? { ...t, ...nouvelles.get(t.id), statut, termineeLe } : nouvelles.has(t.id) ? { ...t, ...nouvelles.get(t.id) } : t
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Calendrier et Gantt : intervalles de dates
+// ---------------------------------------------------------------------------------------------
+
+/** Nombre de jours de a à b (b - a). */
+export function ecartJours(a: string, b: string): number {
+  return Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+}
+
+/** Lundi de la semaine du jour. */
+export function debutDeSemaine(jour: string): string {
+  const j = new Date(`${jour}T00:00:00Z`).getUTCDay();
+  return ajouterJours(jour, -((j + 6) % 7));
+}
+
+/**
+ * Intervalle affiché d'une tâche : du début à l'échéance ; une seule date renseignée = un jour.
+ * null si aucune date. Un début après l'échéance (impossible en base) est ramené à l'échéance.
+ */
+export function intervalle(t: Pick<Tache, "debut" | "echeance">): { du: string; au: string } | null {
+  const du = t.debut ?? t.echeance;
+  const au = t.echeance ?? t.debut;
+  if (!du || !au) return null;
+  return du <= au ? { du, au } : { du: au, au };
+}
+
+/** Décale les dates renseignées d'une tâche de n jours (durée conservée). */
+export function decaler(t: Pick<Tache, "debut" | "echeance">, n: number): { debut: string | null; echeance: string | null } {
+  return { debut: t.debut ? ajouterJours(t.debut, n) : null, echeance: t.echeance ? ajouterJours(t.echeance, n) : null };
+}
+
+/** Semaines (lundi → dimanche) couvrant le mois de `jour`, chacune de 7 jours AAAA-MM-JJ. */
+export function grilleMois(jour: string): string[][] {
+  const premier = `${jour.slice(0, 7)}-01`;
+  const dernier = finDeMois(premier);
+  const semaines: string[][] = [];
+  for (let lundi = debutDeSemaine(premier); lundi <= dernier; lundi = ajouterJours(lundi, 7)) {
+    semaines.push(Array.from({ length: 7 }, (_, i) => ajouterJours(lundi, i)));
+  }
+  return semaines;
+}
+
+export function moisVoisin(jour: string, n: number): string {
+  const d = new Date(`${jour.slice(0, 7)}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+const MOIS_COURTS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+
+/** « décembre 2026 ». */
+export function libelleMois(jour: string, court = false): string {
+  const m = Number(jour.slice(5, 7)) - 1;
+  return `${(court ? MOIS_COURTS : MOIS)[m]} ${jour.slice(0, 4)}`;
+}
+
+/** « 16 déc. » */
+export function dateCourte(jour: string | null): string {
+  if (!jour) return "";
+  return `${Number(jour.slice(8, 10))} ${MOIS_COURTS[Number(jour.slice(5, 7)) - 1]}`;
+}
+
+/** Bornes de la frise du Gantt : de lundi à dimanche, au moins 2 semaines avant et 10 après aujourd'hui. */
+export function bornesGantt(taches: Pick<Tache, "debut" | "echeance">[], aujourdhui: string): { du: string; au: string } {
+  let du = ajouterJours(aujourdhui, -14);
+  let au = ajouterJours(aujourdhui, 70);
+  for (const t of taches) {
+    const i = intervalle(t);
+    if (!i) continue;
+    if (i.du < du) du = ajouterJours(i.du, -7);
+    if (i.au > au) au = ajouterJours(i.au, 14);
+  }
+  return { du: debutDeSemaine(du), au: ajouterJours(debutDeSemaine(au), 6) };
+}
+
+export type ModeGlisse = "deplacer" | "debut" | "fin";
+
+/**
+ * Dates d'une tâche après un glissement de n jours sur le Gantt : la barre entière (durée conservée),
+ * son début ou sa fin (jamais l'un au-delà de l'autre).
+ */
+export function datesApres(base: { debut: string | null; echeance: string | null }, mode: ModeGlisse, n: number): { debut: string | null; echeance: string | null } {
+  if (mode === "deplacer") return decaler(base, n);
+  const i = intervalle(base);
+  if (!i) return base;
+  if (mode === "debut") {
+    const debut = ajouterJours(i.du, n);
+    return { debut: debut > i.au ? i.au : debut, echeance: i.au };
+  }
+  const fin = ajouterJours(i.au, n);
+  return { debut: i.du, echeance: fin < i.du ? i.du : fin };
 }

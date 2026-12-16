@@ -84,9 +84,9 @@ export default function ActionModule({
             </button>
           ))}
         </div>
-        <p className="action-supra__aide">
-          {vue === "decision" ? "Pourquoi avons-nous décidé d'agir ?" : vue === "taches" ? "Qui fait quoi, et pour quand ?" : "Notre action produit-elle les effets attendus ?"}
-        </p>
+        {vue !== "taches" && (
+          <p className="action-supra__aide">{vue === "decision" ? "Pourquoi avons-nous décidé d'agir ?" : "Notre action produit-elle les effets attendus ?"}</p>
+        )}
       </nav>
       {vue === "taches" ? (
         taches.autorise ? (

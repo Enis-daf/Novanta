@@ -3,6 +3,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   ajouterJours,
+  appliquerDeplacement,
+  bloquants,
+  bornesGantt,
+  colonnesKanban,
+  datesApres,
+  debutDeSemaine,
+  decaler,
+  ecartJours,
+  grilleMois,
+  intervalle,
+  libelleMois,
+  moisVoisin,
+  rangDepot,
   aujourdhuiParis,
   creerAppelTaches,
   dateFr,
@@ -26,7 +39,8 @@ const tache = (p: Partial<Tache> = {}): Tache => ({
   description: "",
   statut: "todo",
   priorite: "normal",
-  attribution: null,
+  responsable: null,
+  predecesseurs: [],
   debut: null,
   echeance: null,
   chantier: null,
@@ -62,10 +76,10 @@ test("filtres de l'écran → paramètres acceptés par la route", () => {
   assert.equal(parametresFiltres(FILTRES_ECRAN_VIDES, j), "");
   const cas = [
     { ...FILTRES_ECRAN_VIDES, echeance: "retard" as const },
-    { ...FILTRES_ECRAN_VIDES, echeance: "semaine" as const, attribution: "novanta" as const },
+    { ...FILTRES_ECRAN_VIDES, echeance: "semaine" as const, responsable: "33333333-3333-4333-8333-333333333333" },
     { ...FILTRES_ECRAN_VIDES, echeance: "mois" as const, priorite: "high" as const, chantier: "aucun" },
     { ...FILTRES_ECRAN_VIDES, echeance: "sans" as const, statut: "waiting" as const, archivees: true },
-    { ...FILTRES_ECRAN_VIDES, attribution: "aucune" as const, chantier: "22222222-2222-4222-8222-222222222222" },
+    { ...FILTRES_ECRAN_VIDES, responsable: "aucun", chantier: "22222222-2222-4222-8222-222222222222" },
   ];
   for (const f of cas) {
     const lu = lireFiltres(new URLSearchParams(parametresFiltres(f, j)));
@@ -108,6 +122,14 @@ test("historique : une phrase lisible par type d'événement, détails lus défe
     "Échéance : — → 31/12/2026"
   );
   assert.equal(libelleEvenement({ type: "modification", details: { champs: ["assignee"], avant: { assignee: null }, apres: { assignee: "novanta" } } }), "Attribution : — → Novanta");
+  const marie = { id: "p1", prenom: "Marie", nom: "Durand", initiales: "MD", couleur: "#0f766e" as const, archivee: true };
+  assert.equal(
+    libelleEvenement({ type: "modification", details: { champs: ["assignee_person_id"], avant: { assignee_person_id: null }, apres: { assignee_person_id: "p1" } } }, new Map([["p1", marie]])),
+    "Responsable : — → Marie Durand"
+  );
+  assert.equal(libelleEvenement({ type: "modification", details: { champs: ["assignee_person_id"], avant: { assignee_person_id: "p9" }, apres: { assignee_person_id: null } } }), "Responsable : personne supprimée → —");
+  assert.equal(libelleEvenement({ type: "dependance_ajout", details: { sens: "predecesseur", titre: "Balance" } }), "Dépend désormais de « Balance »");
+  assert.equal(libelleEvenement({ type: "dependance_suppression", details: { sens: "successeur", titre: "Reporting" } }), "« Reporting » ne dépend plus de cette tâche");
   assert.equal(libelleEvenement({ type: "modification", details: { champs: ["title", "description"] } }), "Modifié : titre, description");
   assert.equal(libelleEvenement({ type: "rattachement", details: { titre: "Baisser le DSO" } }), "Rattachée au chantier « Baisser le DSO »");
   assert.equal(libelleEvenement({ type: "chantier_supprime", details: {} }), "Chantier supprimé : la tâche est conservée, sans chantier");
@@ -122,8 +144,8 @@ test("fiche : seuls les champs modifiés partent, au format accepté par la rout
   const avant = valeursDeTache(t);
   assert.deepEqual(differences(avant, { ...avant }), {});
   assert.deepEqual(differences(avant, { ...avant, titre: "  Relancer le client  " }), {});
-  const diff = differences(avant, { ...avant, echeance: null, attribution: "novanta", statut: "done" });
-  assert.deepEqual(diff, { echeance: null, attribution: "novanta", statut: "done" });
+  const diff = differences(avant, { ...avant, echeance: null, responsable: "33333333-3333-4333-8333-333333333333", statut: "done" });
+  assert.deepEqual(diff, { echeance: null, responsable: "33333333-3333-4333-8333-333333333333", statut: "done" });
   assert.equal(validerTache(diff, "modification").ok, true);
 });
 
@@ -164,7 +186,15 @@ test("client : jeton en en-tête, société jamais envoyée, erreurs traduites",
 });
 
 test("garde-fous : l'écran ne lit ni n'écrit les tables, et n'envoie jamais la société", () => {
-  for (const fichier of ["components/ActionTaches.tsx", "components/FicheTache.tsx", "lib/tachesAffichage.ts"]) {
+  for (const fichier of [
+    "components/ActionTaches.tsx",
+    "components/FicheTache.tsx",
+    "components/TachesKanban.tsx",
+    "components/TachesCalendrier.tsx",
+    "components/TachesGantt.tsx",
+    "components/TachesPersonnes.tsx",
+    "lib/tachesAffichage.ts",
+  ]) {
     const source = readFileSync(fichier, "utf8");
     assert.ok(!/\.from\(\s*["']task/.test(source), `${fichier} : accès direct à une table`);
     assert.ok(!/\.rpc\(/.test(source), `${fichier} : appel direct d'une fonction`);
@@ -172,4 +202,82 @@ test("garde-fous : l'écran ne lit ni n'écrit les tables, et n'envoie jamais la
   }
   const module = readFileSync("components/ActionModule.tsx", "utf8");
   assert.ok(module.includes('{ cle: "decision", libelle: "Décision" }') && module.includes('{ cle: "suivi", libelle: "Suivi" }'), "Décision et Suivi conservés");
+  assert.ok(!module.includes("Qui fait quoi"), "pas de slogan sur l'onglet Tâches");
+  assert.match(readFileSync("components/ActionTaches.tsx", "utf8"), /useState<Affichage>\("kanban"\)/, "Kanban par défaut");
+});
+
+test("Kanban : colonnes, rang de dépôt, déplacement local identique au serveur", () => {
+  const liste = [
+    tache({ id: "a", statut: "todo", position: 0 }),
+    tache({ id: "b", statut: "todo", position: 1 }),
+    tache({ id: "c", statut: "todo", position: 2 }),
+    tache({ id: "d", statut: "in_progress", position: 0 }),
+  ];
+  const col = colonnesKanban(liste);
+  assert.deepEqual(col.todo.map((t) => t.id), ["a", "b", "c"]);
+  assert.deepEqual(col.done, []);
+
+  // Rang = place parmi les autres cartes de la colonne cible.
+  assert.equal(rangDepot(["a", "b", "c"], "c", "a"), 0);
+  assert.equal(rangDepot(["a", "b", "c"], "a", "c"), 1);
+  assert.equal(rangDepot(["a", "b", "c"], "a", null), 2);
+  assert.equal(rangDepot(["a", "b", "c"], "b", "b"), 1);
+  assert.equal(rangDepot(["d"], "a", null), 1);
+  assert.equal(rangDepot(["d"], "a", "d"), 0);
+
+  // Réordonner dans une colonne.
+  const r1 = colonnesKanban(appliquerDeplacement(liste, "c", "todo", 0));
+  assert.deepEqual(r1.todo.map((t) => [t.id, t.position]), [["c", 0], ["a", 1], ["b", 2]]);
+  // Changer de colonne : l'ancienne est renumérotée, terminée datée.
+  const r2 = appliquerDeplacement(liste, "a", "done", 0, "2026-12-16T10:00:00Z");
+  const c2 = colonnesKanban(r2);
+  assert.deepEqual(c2.todo.map((t) => [t.id, t.position]), [["b", 0], ["c", 1]]);
+  assert.deepEqual(c2.done.map((t) => [t.id, t.termineeLe]), [["a", "2026-12-16T10:00:00Z"]]);
+  const r3 = appliquerDeplacement(r2, "a", "in_progress", 0);
+  assert.equal(r3.find((t) => t.id === "a")!.termineeLe, null);
+  assert.deepEqual(colonnesKanban(r3).in_progress.map((t) => t.id), ["a", "d"]);
+});
+
+test("dépendances : bloquée tant qu'un prédécesseur connu n'est pas terminé", () => {
+  const balance = tache({ id: "balance", statut: "in_progress" });
+  const reporting = tache({ id: "reporting", predecesseurs: ["balance", "inconnue"] });
+  const parId = new Map([balance, reporting].map((t) => [t.id, t]));
+  assert.deepEqual(bloquants(reporting, parId).map((t) => t.id), ["balance"]);
+  assert.deepEqual(bloquants({ ...reporting, statut: "done" }, parId), []);
+  parId.set("balance", { ...balance, statut: "done" });
+  assert.deepEqual(bloquants(reporting, parId), []);
+});
+
+test("calendrier : grille du lundi au dimanche, mois voisins, libellés", () => {
+  const g = grilleMois("2026-12-16");
+  assert.equal(g[0][0], "2026-11-30");
+  assert.equal(g.at(-1)![6], "2027-01-03");
+  assert.ok(g.every((s) => s.length === 7));
+  assert.equal(grilleMois("2027-02-01").length, 4); // février 2027 commence un lundi
+  assert.equal(moisVoisin("2026-12-31", 1), "2027-01-01");
+  assert.equal(moisVoisin("2026-01-15", -1), "2025-12-01");
+  assert.equal(libelleMois("2026-12-01"), "décembre 2026");
+  assert.equal(debutDeSemaine("2026-12-20"), "2026-12-14");
+  assert.equal(ecartJours("2026-12-30", "2027-01-02"), 3);
+});
+
+test("intervalles : une date = un jour ; décalage et glissements du Gantt sans inverser les bornes", () => {
+  assert.deepEqual(intervalle({ debut: null, echeance: "2026-12-20" }), { du: "2026-12-20", au: "2026-12-20" });
+  assert.deepEqual(intervalle({ debut: "2026-12-18", echeance: "2026-12-20" }), { du: "2026-12-18", au: "2026-12-20" });
+  assert.equal(intervalle({ debut: null, echeance: null }), null);
+  assert.deepEqual(decaler({ debut: null, echeance: "2026-12-31" }, 2), { debut: null, echeance: "2027-01-02" });
+
+  const base = { debut: "2027-01-04", echeance: "2027-01-08" };
+  assert.deepEqual(datesApres(base, "deplacer", 7), { debut: "2027-01-11", echeance: "2027-01-15" });
+  assert.deepEqual(datesApres(base, "fin", 3), { debut: "2027-01-04", echeance: "2027-01-11" });
+  assert.deepEqual(datesApres(base, "fin", -10), { debut: "2027-01-04", echeance: "2027-01-04" });
+  assert.deepEqual(datesApres(base, "debut", -2), { debut: "2027-01-02", echeance: "2027-01-08" });
+  assert.deepEqual(datesApres(base, "debut", 9), { debut: "2027-01-08", echeance: "2027-01-08" });
+  // Échéance seule : étirer le début crée un intervalle complet.
+  assert.deepEqual(datesApres({ debut: null, echeance: "2027-01-08" }, "debut", -3), { debut: "2027-01-05", echeance: "2027-01-08" });
+
+  const b = bornesGantt([{ debut: "2026-10-01", echeance: "2026-10-03" }, { debut: null, echeance: "2027-06-30" }], "2026-12-16");
+  assert.equal(new Date(`${b.du}T00:00:00Z`).getUTCDay(), 1);
+  assert.equal(new Date(`${b.au}T00:00:00Z`).getUTCDay(), 0);
+  assert.ok(b.du <= "2026-09-24" && b.au >= "2027-07-14");
 });

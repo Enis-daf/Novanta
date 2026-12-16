@@ -34,8 +34,9 @@ await db.exec(`
   create function auth.jwt() returns jsonb language sql stable as $$ select '{}'::jsonb $$;
 `);
 await db.exec(lire("supabase/schema.sql"));
-const migrations = readdirSync(path.join(RACINE, "supabase/migrations")).filter((n) => n.endsWith(".sql")).sort();
-assert.equal(migrations.at(-1), MIGRATION, "la migration Tâches doit être la dernière");
+// Migrations jusqu'à celle-ci incluse : les suivantes (20261223…) ont leur propre vérificateur.
+const migrations = readdirSync(path.join(RACINE, "supabase/migrations")).filter((n) => n.endsWith(".sql") && n <= MIGRATION).sort();
+assert.equal(migrations.at(-1), MIGRATION, "migration Tâches introuvable");
 for (const nom of migrations.slice(0, -1)) {
   try {
     await db.exec(lire(`supabase/migrations/${nom}`));
