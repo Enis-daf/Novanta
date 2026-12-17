@@ -1,6 +1,7 @@
 // Espace client · Tâches : types, libellés et validation des requêtes (sans accès réseau ni base,
 // utilisable côté navigateur). Les règles métier sont revérifiées en base par les fonctions taches_*
-// (supabase/migrations/20261222_taches.sql) ; cette validation renvoie un 400 clair avant d'y aller.
+// (supabase/migrations/20261222_taches.sql, 20261223_taches_personnes_dependances.sql) ; cette
+// validation renvoie un 400 clair avant d'y aller.
 
 export const STATUTS_TACHE = ["todo", "in_progress", "waiting", "to_review", "done"] as const;
 export type StatutTache = (typeof STATUTS_TACHE)[number];
@@ -18,13 +19,41 @@ export type PrioriteTache = (typeof PRIORITES_TACHE)[number];
 
 export const LIBELLES_PRIORITE: Record<PrioriteTache, string> = { low: "Basse", normal: "Normale", high: "Haute" };
 
-export const ATTRIBUTIONS = ["client", "novanta"] as const;
-export type Attribution = (typeof ATTRIBUTIONS)[number];
+/** Type de compte à l'origine d'une écriture (auteur d'un commentaire, créateur) : pas un responsable. */
+export type TypeCompte = "client" | "novanta";
+export const LIBELLES_COMPTE: Record<TypeCompte, string> = { client: "Client", novanta: "Novanta" };
 
-/** null = « Non attribuée ». */
-export const LIBELLES_ATTRIBUTION: Record<Attribution | "aucune", string> = { client: "Client", novanta: "Novanta", aucune: "Non attribuée" };
+/**
+ * Personne à qui attribuer des tâches : objet métier de la société (prénom, nom, initiales, couleur),
+ * sans compte ni accès au logiciel.
+ */
+export interface Personne {
+  id: string;
+  prenom: string;
+  nom: string;
+  initiales: string;
+  couleur: CouleurPersonne;
+  archivee: boolean;
+}
 
-export const LIMITES = { titre: 200, description: 10000, libelle: 300, commentaire: 5000, rang: 10000, liste: 500 } as const;
+/** Couleurs proposées (même liste que la contrainte SQL de task_people.color). */
+export const COULEURS_PERSONNE = ["#334155", "#0f766e", "#1d4ed8", "#7c3aed", "#b45309", "#be123c", "#15803d", "#6b7280"] as const;
+export type CouleurPersonne = (typeof COULEURS_PERSONNE)[number];
+
+export const LIMITES = { titre: 200, description: 10000, libelle: 300, commentaire: 5000, rang: 10000, liste: 500, prenom: 80, nom: 80, initiales: 3 } as const;
+
+export function nomComplet(p: Pick<Personne, "prenom" | "nom">): string {
+  return [p.prenom, p.nom].filter(Boolean).join(" ");
+}
+
+/** Initiales proposées à la création : « Marie Durand » → « MD », « Paul » → « PA ». */
+export function initialesProposees(prenom: string, nom: string): string {
+  const lettre = (m: string) => m.trim().charAt(0);
+  const p = prenom.trim();
+  const n = nom.trim();
+  if (p && n) return (lettre(p) + lettre(n)).toUpperCase();
+  return p.slice(0, 2).toUpperCase();
+}
 
 export interface ChantierLie {
   id: string;
@@ -38,16 +67,27 @@ export interface Tache {
   description: string;
   statut: StatutTache;
   priorite: PrioriteTache;
-  attribution: Attribution | null;
+  /** Identifiant de la personne responsable, ou null. */
+  responsable: string | null;
+  /** Identifiants des tâches dont celle-ci dépend (fin-début). */
+  predecesseurs: string[];
   debut: string | null;
   echeance: string | null;
   chantier: ChantierLie | null;
   position: number;
   termineeLe: string | null;
   archiveeLe: string | null;
-  creePar: "client" | "novanta";
+  creePar: TypeCompte;
   creeLe: string;
   modifieeLe: string;
+}
+
+/** Tâche liée par une dépendance, telle qu'affichée dans la fiche. */
+export interface TacheLiee {
+  id: string;
+  titre: string;
+  statut: StatutTache;
+  archivee: boolean;
 }
 
 export interface ElementChecklist {
@@ -81,7 +121,9 @@ export type TypeEvenement =
   | "checklist_suppression"
   | "commentaire_ajout"
   | "commentaire_modification"
-  | "commentaire_suppression";
+  | "commentaire_suppression"
+  | "dependance_ajout"
+  | "dependance_suppression";
 
 export interface EvenementTache {
   id: number;
@@ -95,6 +137,9 @@ export interface FicheTache extends Tache {
   checklist: ElementChecklist[];
   commentaires: Commentaire[];
   historique: EvenementTache[];
+  /** Tâches dont celle-ci dépend, et tâches qui dépendent d'elle. */
+  dependDe: TacheLiee[];
+  bloque: TacheLiee[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -125,7 +170,7 @@ const CHAMPS_TACHE = {
   description: "description",
   statut: "status",
   priorite: "priority",
-  attribution: "assignee",
+  responsable: "assignee_person_id",
   debut: "start_date",
   echeance: "due_date",
   chantier: "initiative_id",
@@ -146,8 +191,8 @@ function validerChamp(champ: ChampTache, valeur: unknown): string | null {
       return (STATUTS_TACHE as readonly unknown[]).includes(valeur) ? null : "Statut invalide.";
     case "priorite":
       return (PRIORITES_TACHE as readonly unknown[]).includes(valeur) ? null : "Priorité invalide.";
-    case "attribution":
-      return valeur === null || (ATTRIBUTIONS as readonly unknown[]).includes(valeur) ? null : "Attribution invalide.";
+    case "responsable":
+      return valeur === null || estUuid(valeur) ? null : "Responsable invalide.";
     case "debut":
     case "echeance":
       return valeur === null || estDate(valeur) ? null : "Date invalide (AAAA-MM-JJ).";
@@ -221,13 +266,43 @@ export function validerCommentaire(corps: unknown): Validation<string> {
   return { ok: true, valeur: texte };
 }
 
+/** Corps d'une personne : prénom obligatoire à la création ; clés françaises → colonnes SQL. */
+export function validerPersonne(corps: unknown, mode: "creation" | "modification"): Validation<Record<string, string>> {
+  if (!estObjet(corps)) return refus("Requête invalide.");
+  const champs: Record<string, string> = { prenom: "first_name", nom: "last_name", initiales: "initials", couleur: "color" };
+  const sortie: Record<string, string> = {};
+  for (const [cle, valeur] of Object.entries(corps)) {
+    if (!(cle in champs)) return refus(`Champ inconnu : ${cle}.`);
+    if (typeof valeur !== "string") return refus("Requête invalide.");
+    const v = cle === "initiales" ? valeur.trim().toUpperCase() : valeur.trim();
+    if (cle === "prenom" && (!v || v.length > LIMITES.prenom)) return refus(v ? `Le prénom dépasse ${LIMITES.prenom} caractères.` : "Le prénom est obligatoire.");
+    if (cle === "nom" && v.length > LIMITES.nom) return refus(`Le nom dépasse ${LIMITES.nom} caractères.`);
+    if (cle === "initiales" && (!v || [...v].length > LIMITES.initiales || /\s/.test(v))) return refus("Initiales : 1 à 3 caractères, sans espace.");
+    if (cle === "couleur" && !(COULEURS_PERSONNE as readonly string[]).includes(v)) return refus("Couleur invalide.");
+    sortie[champs[cle]] = v;
+  }
+  if (mode === "creation" && !(sortie.first_name && sortie.initials && sortie.color)) return refus("Prénom, initiales et couleur sont obligatoires.");
+  if (mode === "modification" && Object.keys(sortie).length === 0) return refus("Aucune modification.");
+  return { ok: true, valeur: sortie };
+}
+
+export function validerArchivagePersonne(corps: unknown): Validation<boolean> {
+  return validerArchivage(corps);
+}
+
+export function validerDependance(corps: unknown): Validation<string> {
+  if (!estObjet(corps) || Object.keys(corps).length !== 1 || !estUuid(corps.predecesseur)) return refus("Requête invalide.");
+  return { ok: true, valeur: corps.predecesseur };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Filtres de la liste (paramètres d'URL)
 // ---------------------------------------------------------------------------------------------
 
 export interface FiltresTaches {
   statuts: StatutTache[];
-  attribution: Attribution | "aucune" | null;
+  /** Identifiant de personne, ou "aucun" pour les tâches sans responsable. */
+  responsable: string | "aucun" | null;
   priorites: PrioriteTache[];
   /** Identifiant de chantier, ou "aucun" pour les tâches sans chantier. */
   chantier: string | "aucun" | null;
@@ -239,7 +314,7 @@ export interface FiltresTaches {
 
 export const FILTRES_VIDES: FiltresTaches = {
   statuts: [],
-  attribution: null,
+  responsable: null,
   priorites: [],
   chantier: null,
   echeanceDu: null,
@@ -260,10 +335,10 @@ export function lireFiltres(params: URLSearchParams): Validation<FiltresTaches> 
     if (!(PRIORITES_TACHE as readonly string[]).includes(p)) return refus("Filtre de priorité invalide.");
     f.priorites.push(p as PrioriteTache);
   }
-  const attribution = params.get("attribution");
-  if (attribution !== null) {
-    if (!["client", "novanta", "aucune"].includes(attribution)) return refus("Filtre d'attribution invalide.");
-    f.attribution = attribution as FiltresTaches["attribution"];
+  const responsable = params.get("responsable");
+  if (responsable !== null) {
+    if (responsable !== "aucun" && !estUuid(responsable)) return refus("Filtre de responsable invalide.");
+    f.responsable = responsable;
   }
   const chantier = params.get("chantier");
   if (chantier !== null) {

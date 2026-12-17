@@ -8,12 +8,14 @@ import {
   lireFiltres,
   validerArchivage,
   validerCommentaire,
+  validerDependance,
   validerDeplacement,
   validerElement,
   validerLibelle,
+  validerPersonne,
   validerTache,
 } from "./taches";
-import { ecrire, lireCorps, lireFiche, listerChantiers, listerTaches, routeTaches } from "./tachesServeur";
+import { ecrire, lireCorps, lireFiche, listerChantiers, listerPersonnes, listerTaches, routeTaches } from "./tachesServeur";
 
 type Controle = Parameters<typeof routeTaches>[4];
 
@@ -215,6 +217,91 @@ export function supprimerCommentaire(req: NextRequest, commentaire: string, cont
     async (ctx) => {
       if (!estUuid(commentaire)) return introuvable("Commentaire introuvable.");
       await ecrire(ctx, "taches_commentaire_supprimer", { p_commentaire: commentaire });
+      return fait();
+    },
+    controle
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Personnes (responsables) : objets métier de la société, sans compte ni accès
+// ---------------------------------------------------------------------------------------------
+
+/** GET /api/taches/personnes : personnes de la société, archivées comprises. */
+export function personnesTaches(req: NextRequest, controle?: Controle) {
+  return routeTaches(req, "lecture", "taches/personnes", async (ctx) => NextResponse.json({ personnes: await listerPersonnes(ctx) }), controle);
+}
+
+/** POST /api/taches/personnes : { prenom, nom?, initiales, couleur }. */
+export function creerPersonne(req: NextRequest, controle?: Controle) {
+  return routeTaches(
+    req,
+    "ecriture",
+    "taches/personnes",
+    async (ctx) => {
+      const v = validerPersonne(await lireCorps(req), "creation");
+      if (!v.ok) return invalide(v.erreur);
+      const id = await ecrire<string>(ctx, "taches_personne_creer", { p_donnees: v.valeur });
+      return NextResponse.json({ id }, { status: 201 });
+    },
+    controle
+  );
+}
+
+/** PATCH /api/taches/personnes/[personne] : { prenom?, nom?, initiales?, couleur? } ou { archiver }. */
+export function modifierPersonne(req: NextRequest, personne: string, controle?: Controle) {
+  return routeTaches(
+    req,
+    "ecriture",
+    "taches/personnes",
+    async (ctx) => {
+      if (!estUuid(personne)) return introuvable("Personne introuvable.");
+      const corps = await lireCorps(req);
+      if (corps && typeof corps === "object" && "archiver" in corps) {
+        const a = validerArchivage(corps);
+        if (!a.ok) return invalide(a.erreur);
+        await ecrire(ctx, "taches_personne_archiver", { p_personne: personne, p_archiver: a.valeur });
+        return fait();
+      }
+      const v = validerPersonne(corps, "modification");
+      if (!v.ok) return invalide(v.erreur);
+      await ecrire(ctx, "taches_personne_modifier", { p_personne: personne, p_donnees: v.valeur });
+      return fait();
+    },
+    controle
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dépendances fin-début
+// ---------------------------------------------------------------------------------------------
+
+/** POST /api/taches/[id]/dependances : { predecesseur } — la tâche [id] dépend de predecesseur. */
+export function ajouterDependance(req: NextRequest, id: string, controle?: Controle) {
+  return routeTaches(
+    req,
+    "ecriture",
+    "taches/dependances",
+    async (ctx) => {
+      if (!estUuid(id)) return introuvable();
+      const v = validerDependance(await lireCorps(req));
+      if (!v.ok) return invalide(v.erreur);
+      await ecrire(ctx, "taches_dependance_ajouter", { p_tache: id, p_predecesseur: v.valeur });
+      return fait();
+    },
+    controle
+  );
+}
+
+/** DELETE /api/taches/[id]/dependances/[predecesseur]. */
+export function supprimerDependance(req: NextRequest, id: string, predecesseur: string, controle?: Controle) {
+  return routeTaches(
+    req,
+    "ecriture",
+    "taches/dependances",
+    async (ctx) => {
+      if (!estUuid(id) || !estUuid(predecesseur)) return introuvable("Dépendance introuvable.");
+      await ecrire(ctx, "taches_dependance_supprimer", { p_tache: id, p_predecesseur: predecesseur });
       return fait();
     },
     controle

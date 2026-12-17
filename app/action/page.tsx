@@ -111,7 +111,7 @@ export default function ActionPage() {
         compte={{ email: session.user.email, passeDisponible: true, onDeconnexion: () => supabase!.auth.signOut() }}
       />
       {droits.capacites.canViewActions ? (
-        // `key` : une organisation = une instance du module. Décision et Suivi, sur le même chantier.
+        // `key` : une organisation = une instance du module. Décision et Suivi, sur le même chantier ; Tâches.
         <ActionModule
           key={organizationId}
           organizationId={organizationId}
@@ -124,6 +124,7 @@ export default function ActionPage() {
             delaiClients: droits.capacites.canViewDSO,
             delaiFournisseurs: droits.capacites.canViewDPO,
           }}
+          taches={{ autorise: droits.capacites.canViewTasks, offreActuelle: droits.offreEffective }}
         />
       ) : (
         <OffreVerrouillee

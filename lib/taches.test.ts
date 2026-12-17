@@ -16,6 +16,10 @@ import {
   validerElement,
   validerLibelle,
   validerTache,
+  validerPersonne,
+  validerDependance,
+  initialesProposees,
+  nomComplet,
 } from "./taches";
 import * as routes from "./tachesRoutes";
 
@@ -90,7 +94,7 @@ const ligneTache = (surcharge: Record<string, unknown> = {}) => ({
   description: "",
   status: "todo",
   priority: "normal",
-  assignee: null,
+  assignee_person_id: null,
   start_date: null,
   due_date: null,
   initiative_id: null,
@@ -108,12 +112,12 @@ const ligneTache = (surcharge: Record<string, unknown> = {}) => ({
 describe("validation des requêtes", () => {
   test("création : titre obligatoire et nettoyé, champs traduits vers les colonnes SQL", () => {
     const v = validerTache(
-      { titre: "  Budget  ", description: "x", statut: "to_review", priorite: "high", attribution: "novanta", debut: "2026-12-01", echeance: "2026-12-31", chantier: T1 },
+      { titre: "  Budget  ", description: "x", statut: "to_review", priorite: "high", responsable: T1, debut: "2026-12-01", echeance: "2026-12-31", chantier: T1 },
       "creation"
     );
     assert.deepEqual(v, {
       ok: true,
-      valeur: { title: "Budget", description: "x", status: "to_review", priority: "high", assignee: "novanta", start_date: "2026-12-01", due_date: "2026-12-31", initiative_id: T1 },
+      valeur: { title: "Budget", description: "x", status: "to_review", priority: "high", assignee_person_id: T1, start_date: "2026-12-01", due_date: "2026-12-31", initiative_id: T1 },
     });
     assert.equal(validerTache({}, "creation").ok, false);
     assert.equal(validerTache({ titre: "   " }, "creation").ok, false);
@@ -130,18 +134,19 @@ describe("validation des requêtes", () => {
     assert.equal(validerTache(null, "modification").ok, false);
   });
 
-  test("valeurs : statut, priorité, attribution, dates, chantier", () => {
+  test("valeurs : statut, priorité, responsable, dates, chantier", () => {
     assert.equal(validerTache({ statut: "archived" }, "modification").ok, false);
     assert.equal(validerTache({ priorite: "urgent" }, "modification").ok, false);
-    assert.equal(validerTache({ attribution: "comptable" }, "modification").ok, false);
+    assert.equal(validerTache({ responsable: "comptable" }, "modification").ok, false);
+    assert.equal(validerTache({ attribution: "client" }, "modification").ok, false, "ancienne attribution client / novanta refusée");
     assert.equal(validerTache({ echeance: "31/12/2026" }, "modification").ok, false);
     assert.equal(validerTache({ echeance: "2026-02-30" }, "modification").ok, false);
     assert.equal(validerTache({ chantier: "abc" }, "modification").ok, false);
     assert.equal(validerTache({ chantier: T1.toUpperCase() }, "modification").ok, false);
     assert.equal(validerTache({ debut: "2027-01-02", echeance: "2027-01-01" }, "modification").ok, false);
-    assert.deepEqual(validerTache({ attribution: null, chantier: null, debut: null, echeance: null }, "modification"), {
+    assert.deepEqual(validerTache({ responsable: null, chantier: null, debut: null, echeance: null }, "modification"), {
       ok: true,
-      valeur: { assignee: null, initiative_id: null, start_date: null, due_date: null },
+      valeur: { assignee_person_id: null, initiative_id: null, start_date: null, due_date: null },
     });
     assert.equal(validerTache({}, "modification").ok, false, "modification vide refusée");
     assert.ok(estDate("2028-02-29") && !estDate("2027-02-29"));
@@ -165,12 +170,12 @@ describe("validation des requêtes", () => {
   });
 
   test("filtres de la liste", () => {
-    const f = lireFiltres(new URLSearchParams("statut=todo,done&priorite=high&attribution=aucune&chantier=aucun&echeance_du=2026-12-01&echeance_au=2026-12-31&archivees=1&societe=x"));
+    const f = lireFiltres(new URLSearchParams("statut=todo,done&priorite=high&responsable=aucun&chantier=aucun&echeance_du=2026-12-01&echeance_au=2026-12-31&archivees=1&societe=x"));
     assert.deepEqual(f, {
       ok: true,
-      valeur: { statuts: ["todo", "done"], priorites: ["high"], attribution: "aucune", chantier: "aucun", echeanceDu: "2026-12-01", echeanceAu: "2026-12-31", sansEcheance: false, archivees: true },
+      valeur: { statuts: ["todo", "done"], priorites: ["high"], responsable: "aucun", chantier: "aucun", echeanceDu: "2026-12-01", echeanceAu: "2026-12-31", sansEcheance: false, archivees: true },
     });
-    for (const q of ["statut=x", "priorite=urgent", "attribution=moi", "chantier=abc", "echeance_du=demain"]) assert.equal(lireFiltres(new URLSearchParams(q)).ok, false, q);
+    for (const q of ["statut=x", "priorite=urgent", "responsable=moi", "chantier=abc", "echeance_du=demain"]) assert.equal(lireFiltres(new URLSearchParams(q)).ok, false, q);
   });
 
   test("erreurs SQL → HTTP, sans fuite de détail technique", () => {
@@ -244,7 +249,7 @@ describe("routes /api/taches", () => {
   test("chaque fonction reçoit les bons paramètres", async () => {
     const { admin, appels } = fauxAdmin({ rpc: () => ({ data: T1, error: null }) });
     const c = controle(admin);
-    await routes.modifierTache(req(`/api/taches/${T1}`, "PATCH", { attribution: null, echeance: "2027-01-31" }), T1, c.f);
+    await routes.modifierTache(req(`/api/taches/${T1}`, "PATCH", { responsable: null, echeance: "2027-01-31" }), T1, c.f);
     await routes.archiverTache(req(`/api/taches/${T1}/archiver`, "POST", { archiver: false }), T1, c.f);
     await routes.ajouterElement(req(`/api/taches/${T1}/checklist`, "POST", { libelle: " Devis " }), T1, c.f);
     await routes.modifierElement(req(`/api/taches/checklist/${T1}`, "PATCH", { fait: true }), T1, c.f);
@@ -258,7 +263,7 @@ describe("routes /api/taches", () => {
       return [fn, reste];
     });
     assert.deepEqual(sansActeur, [
-      ["taches_modifier", { p_tache: T1, p_donnees: { assignee: null, due_date: "2027-01-31" } }],
+      ["taches_modifier", { p_tache: T1, p_donnees: { assignee_person_id: null, due_date: "2027-01-31" } }],
       ["taches_archiver", { p_tache: T1, p_archiver: false }],
       ["taches_checklist_ajouter", { p_tache: T1, p_libelle: "Devis" }],
       ["taches_checklist_modifier", { p_element: T1, p_libelle: null, p_fait: true }],
@@ -294,7 +299,7 @@ describe("routes /api/taches", () => {
 
   test("liste : toujours filtrée sur la société du contrôle, filtres appliqués, archivées exclues par défaut", async () => {
     const { admin, appels } = fauxAdmin({ tables: { tasks: { data: [ligneTache({ initiative_id: T1, initiative: { id: T1, title: "Rentabilité", status: "active" } })], error: null } } });
-    const r = await routes.listeTaches(req(`/api/taches?societe=${SB}&statut=todo,waiting&attribution=novanta&chantier=${T1}&echeance_au=2026-12-31`), controle(admin).f);
+    const r = await routes.listeTaches(req(`/api/taches?societe=${SB}&statut=todo,waiting&responsable=${T1}&chantier=${T1}&echeance_au=2026-12-31`), controle(admin).f);
     assert.equal(r.status, 200);
     const corps = await r.json();
     assert.equal(corps.tronquee, false);
@@ -306,7 +311,7 @@ describe("routes /api/taches", () => {
     assert.ok(!JSON.stringify(ops).includes(SB), "la société demandée par l'URL n'atteint jamais la requête");
     assert.deepEqual(ops.filter((o) => o[0] === "is"), [["is", ["archived_at", null]]]);
     assert.deepEqual(ops.filter((o) => o[0] === "in"), [["in", ["status", ["todo", "waiting"]]]]);
-    assert.ok(ops.some((o) => o[0] === "eq" && (o[1] as unknown[])[0] === "assignee"));
+    assert.ok(ops.some((o) => o[0] === "eq" && (o[1] as unknown[])[0] === "assignee_person_id"));
     assert.ok(ops.some((o) => o[0] === "lte" && (o[1] as unknown[])[0] === "due_date"));
     assert.ok(ops.some((o) => o[0] === "limit"));
 
@@ -355,6 +360,77 @@ describe("routes /api/taches", () => {
 });
 
 // ---------------------------------------------------------------------------------------------
+describe("personnes et dépendances", () => {
+  test("personne : prénom, initiales et couleur obligatoires ; nettoyage ; champs d'un compte refusés", () => {
+    assert.deepEqual(validerPersonne({ prenom: " Marie ", nom: " Durand ", initiales: "md", couleur: "#0f766e" }, "creation"), {
+      ok: true,
+      valeur: { first_name: "Marie", last_name: "Durand", initials: "MD", color: "#0f766e" },
+    });
+    assert.equal(validerPersonne({ prenom: "Marie", couleur: "#0f766e" }, "creation").ok, false);
+    assert.equal(validerPersonne({ prenom: " ", initiales: "M", couleur: "#0f766e" }, "creation").ok, false);
+    assert.equal(validerPersonne({ prenom: "M", initiales: "ABCD", couleur: "#0f766e" }, "creation").ok, false);
+    assert.equal(validerPersonne({ prenom: "M", initiales: "M", couleur: "#ff0000" }, "creation").ok, false);
+    for (const cle of ["email", "user_id", "role", "organization_id", "societe"]) assert.equal(validerPersonne({ prenom: "M", initiales: "M", couleur: "#0f766e", [cle]: "x" }, "creation").ok, false, cle);
+    assert.deepEqual(validerPersonne({ couleur: "#1d4ed8" }, "modification"), { ok: true, valeur: { color: "#1d4ed8" } });
+    assert.equal(validerPersonne({}, "modification").ok, false);
+    assert.equal(initialesProposees("Marie", "Durand"), "MD");
+    assert.equal(initialesProposees("Paul", ""), "PA");
+    assert.equal(nomComplet({ prenom: "Paul", nom: "" }), "Paul");
+  });
+
+  test("dépendance : un prédécesseur valide, rien d'autre", () => {
+    assert.deepEqual(validerDependance({ predecesseur: T1 }), { ok: true, valeur: T1 });
+    for (const c of [{}, { predecesseur: "x" }, { predecesseur: T1, societe: SB }, null]) assert.equal(validerDependance(c).ok, false, JSON.stringify(c));
+  });
+
+  test("routes : personnes et dépendances appellent les bonnes fonctions, avec la société du contrôle", async () => {
+    const { admin, appels } = fauxAdmin({ rpc: () => ({ data: T1, error: null }) });
+    const c = controle(admin);
+    assert.equal((await routes.creerPersonne(req("/api/taches/personnes", "POST", { prenom: "Marie", initiales: "MD", couleur: "#0f766e" }), c.f)).status, 201);
+    await routes.modifierPersonne(req(`/api/taches/personnes/${T1}`, "PATCH", { nom: "Durand" }), T1, c.f);
+    await routes.modifierPersonne(req(`/api/taches/personnes/${T1}`, "PATCH", { archiver: true }), T1, c.f);
+    await routes.ajouterDependance(req(`/api/taches/${T1}/dependances`, "POST", { predecesseur: SB }), T1, c.f);
+    await routes.supprimerDependance(req(`/api/taches/${T1}/dependances/${SB}`, "DELETE"), T1, SB, c.f);
+    assert.deepEqual(
+      appels.rpc.map(([fn, a]) => [fn, a.p_organisation]),
+      [
+        ["taches_personne_creer", SA],
+        ["taches_personne_modifier", SA],
+        ["taches_personne_archiver", SA],
+        ["taches_dependance_ajouter", SA],
+        ["taches_dependance_supprimer", SA],
+      ]
+    );
+    assert.deepEqual(appels.rpc[3][1].p_predecesseur, SB);
+    assert.equal((await routes.supprimerDependance(req(`/api/taches/${T1}/dependances/x`, "DELETE"), T1, "x", c.f)).status, 404);
+    assert.equal((await routes.creerPersonne(req("/api/taches/personnes", "POST", { prenom: "M" }), c.f)).status, 400);
+    assert.equal(appels.rpc.length, 5);
+  });
+
+  test("dépendance circulaire refusée par la base : 409 avec le message", async () => {
+    const { admin } = fauxAdmin({ rpc: () => ({ data: null, error: { code: "55000", message: "Dépendance circulaire : « A » dépend déjà de cette tâche." } }) });
+    const r = await routes.ajouterDependance(req(`/api/taches/${T1}/dependances`, "POST", { predecesseur: SB }), T1, controle(admin).f);
+    assert.equal(r.status, 409);
+    assert.match((await r.json()).error, /circulaire/);
+  });
+
+  test("liste : prédécesseurs joints, lus sur la société ; personnes listées pour la société", async () => {
+    const { admin, appels } = fauxAdmin({
+      tables: {
+        tasks: { data: [ligneTache()], error: null },
+        task_dependencies: { data: [{ predecessor_id: SB, successor_id: T1 }], error: null },
+        task_people: { data: [{ id: SB, first_name: "Marie", last_name: "Durand", initials: "MD", color: "#0f766e", archived_at: null }], error: null },
+      },
+    });
+    const r = await routes.listeTaches(req("/api/taches"), controle(admin).f);
+    assert.deepEqual((await r.json()).taches[0].predecesseurs, [SB]);
+    const p = await routes.personnesTaches(req("/api/taches/personnes"), controle(admin).f);
+    assert.deepEqual((await p.json()).personnes, [{ id: SB, prenom: "Marie", nom: "Durand", initiales: "MD", couleur: "#0f766e", archivee: false }]);
+    for (const q of appels.requetes) assert.ok(q.ops.some((o) => o[0] === "eq" && (o[1] as unknown[])[0] === "organization_id" && (o[1] as unknown[])[1] === SA), q.table);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
 describe("garde-fous de code", () => {
   const racine = join(__dirname, "..");
   const fichiers = (dossier: string): string[] =>
@@ -362,7 +438,7 @@ describe("garde-fous de code", () => {
 
   test("chaque route /api/taches délègue à lib/tachesRoutes et n'est jamais mise en cache", () => {
     const routesFichiers = fichiers(join(racine, "app/api/taches")).filter((f) => f.endsWith("route.ts"));
-    assert.equal(routesFichiers.length, 9);
+    assert.equal(routesFichiers.length, 13);
     for (const f of routesFichiers) {
       const src = readFileSync(f, "utf8");
       assert.match(src, /from "@\/lib\/tachesRoutes"/, f);
@@ -374,7 +450,7 @@ describe("garde-fous de code", () => {
   test("chaque traitement passe par routeTaches (contrôle d'accès unique)", () => {
     const src = readFileSync(join(racine, "lib/tachesRoutes.ts"), "utf8");
     const exportes = [...src.matchAll(/export function (\w+)/g)].map((m) => m[1]);
-    assert.equal(exportes.length, 13);
+    assert.equal(exportes.length, 18);
     for (const nom of exportes) {
       const corps = src.slice(src.indexOf(`export function ${nom}`)).split(/\nexport function /)[0];
       assert.match(corps, /return routeTaches\(/, nom);
@@ -386,7 +462,7 @@ describe("garde-fous de code", () => {
     const src = readFileSync(join(racine, "lib/tachesServeur.ts"), "utf8");
     const froms = src.split(".from(").length - 1;
     const filtres = src.split('.eq("organization_id", ctx.societeId)').length - 1;
-    assert.equal(froms, 6);
+    assert.equal(froms, 10);
     assert.equal(filtres, froms);
     assert.doesNotMatch(src, /\.(insert|update|upsert|delete)\(/);
   });
