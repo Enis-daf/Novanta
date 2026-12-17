@@ -222,6 +222,10 @@ export function libelleEvenement(e: Pick<EvenementTache, "type" | "details">, pe
       return d.sens === "successeur" ? `${titreOu(d.titre)} dépend désormais de cette tâche` : `Dépend désormais de ${titreOu(d.titre)}`;
     case "dependance_suppression":
       return d.sens === "successeur" ? `${titreOu(d.titre)} ne dépend plus de cette tâche` : `Ne dépend plus de ${titreOu(d.titre)}`;
+    case "document_ajout":
+      return `Document associé${guillemets(d.nom)}`;
+    case "document_retrait":
+      return `Document retiré${guillemets(d.nom)}`;
     default:
       return "Événement";
   }
@@ -256,11 +260,21 @@ const MESSAGES_STATUT: Record<number, string> = {
  * serveur la dérive de la session. Une erreur réseau devient une réponse { ok: false, statut: 0 }.
  */
 export function creerAppelTaches(obtenirJeton: () => Promise<string | null>, fetchImpl: typeof fetch = fetch): AppelTaches {
+  return creerAppel("/api/taches", obtenirJeton, fetchImpl, MESSAGES_STATUT);
+}
+
+/** Même client pour une autre famille de routes de l'espace client (ex. /api/documents). */
+export function creerAppel(
+  base: string,
+  obtenirJeton: () => Promise<string | null>,
+  fetchImpl: typeof fetch = fetch,
+  messages: Record<number, string> = MESSAGES_STATUT
+): AppelTaches {
   return async <T>(chemin: string, options: { methode?: "GET" | "POST" | "PATCH" | "DELETE"; corps?: unknown } = {}) => {
     try {
       const jeton = await obtenirJeton();
-      if (!jeton) return { ok: false, statut: 401, erreur: MESSAGES_STATUT[401], offreRequise: null };
-      const reponse = await fetchImpl(`/api/taches${chemin}`, {
+      if (!jeton) return { ok: false, statut: 401, erreur: messages[401], offreRequise: null };
+      const reponse = await fetchImpl(`${base}${chemin}`, {
         method: options.methode ?? "GET",
         headers: { Authorization: `Bearer ${jeton}`, ...(options.corps !== undefined ? { "Content-Type": "application/json" } : {}) },
         body: options.corps !== undefined ? JSON.stringify(options.corps) : undefined,
@@ -271,7 +285,7 @@ export function creerAppelTaches(obtenirJeton: () => Promise<string | null>, fet
         return {
           ok: false,
           statut: reponse.status,
-          erreur: texte(corps?.error) ?? MESSAGES_STATUT[reponse.status] ?? "L'opération n'a pas abouti. Réessayez.",
+          erreur: texte(corps?.error) ?? messages[reponse.status] ?? "L'opération n'a pas abouti. Réessayez.",
           offreRequise: texte(corps?.offreRequise),
         };
       }
