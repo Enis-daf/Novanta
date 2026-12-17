@@ -201,7 +201,9 @@ test("garde-fous : l'écran ne lit ni n'écrit les tables, et n'envoie jamais la
     assert.ok(!/organization_?[iI]d|societe/.test(source), `${fichier} : société envoyée par le navigateur`);
   }
   const module = readFileSync("components/ActionModule.tsx", "utf8");
-  assert.ok(module.includes('{ cle: "decision", libelle: "Décision" }') && module.includes('{ cle: "suivi", libelle: "Suivi" }'), "Décision et Suivi conservés");
+  const onglets = readFileSync("lib/actionNavigation.ts", "utf8");
+  assert.ok(module.includes("ONGLETS_ACTION.map"), "onglets lus depuis lib/actionNavigation.ts");
+  assert.ok(onglets.includes('{ cle: "decision", libelle: "Décision" }') && onglets.includes('{ cle: "suivi", libelle: "Suivi" }'), "Décision et Suivi conservés");
   assert.ok(!module.includes("Qui fait quoi"), "pas de slogan sur l'onglet Tâches");
   assert.match(readFileSync("components/ActionTaches.tsx", "utf8"), /useState<Affichage>\("kanban"\)/, "Kanban par défaut");
 });

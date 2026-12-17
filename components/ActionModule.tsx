@@ -10,18 +10,19 @@ import { DepotDecision, depotDecisionSupabase, rattacherDecisionsAuChantier } fr
 import { supabase } from "@/lib/supabaseClient";
 import type { Offre } from "@/lib/offres";
 import { creerAppelTaches } from "@/lib/tachesAffichage";
-
-type Vue = "decision" | "suivi" | "taches";
+import { adressePourVue, ONGLETS_ACTION, vueDepuisAdresse, type VueAction as Vue } from "@/lib/actionNavigation";
 
 /**
- * Module Action : trois supra-onglets.
+ * Module Action : trois supra-onglets, dans cet ordre.
+ *  - Tâches : les actions à mener entre le client et Novanta (components/ActionTaches.tsx), lues et
+ *    écrites par /api/taches seulement ; une tâche peut être rattachée au chantier en cours, mais
+ *    l'onglet ne dépend d'aucun chantier. Onglet d'arrivée quand l'offre l'inclut.
  *  - Décision : pourquoi avons-nous décidé d'agir ? (components/ActionDecision.tsx)
  *  - Suivi : notre action produit-elle les effets attendus ? (components/ActionChantier.tsx, le
- *    module Action d'avant, inchangé dans ses règles).
- *  - Tâches : les actions à mener entre le client et Novanta (components/ActionTaches.tsx), lues et
- *    écrites par /api/taches seulement ; une tâche peut être rattachée au chantier en cours.
+ *    module Action d'avant, inchangé dans ses règles). Onglet d'arrivée sinon.
  * Aucun blocage : un chantier se lance avec ou sans dossier de décision. L'onglet affiché est gardé
- * dans l'adresse (?vue=decision, ?vue=taches) pour survivre à un rechargement.
+ * dans l'adresse (?vue=, voir lib/actionNavigation.ts) : rechargement, lien direct et boutons
+ * précédent / suivant du navigateur retrouvent le même onglet.
  */
 export default function ActionModule({
   organizationId,
@@ -37,22 +38,25 @@ export default function ActionModule({
   // Onglet Tâches : capacité canViewTasks de l'offre (revérifiée par chaque route) et offre affichée si verrouillé.
   taches: { autorise: boolean; offreActuelle: Offre };
 }) {
-  const [vue, setVue] = useState<Vue>("suivi");
+  const tachesAutorisees = taches.autorise;
+  // Monté après la vérification d'accès (côté navigateur) : l'adresse est lue dès le premier rendu,
+  // sans afficher d'abord un autre onglet.
+  const [vue, setVue] = useState<Vue>(() => vueDepuisAdresse(window.location.search, tachesAutorisees));
   const [creationDemandee, setCreationDemandee] = useState(0);
   const depot = useMemo(() => depotDecisionSupabase(supabase!, organizationId), [organizationId]);
 
+  // Précédent / suivant du navigateur : l'onglet suit l'adresse.
   useEffect(() => {
-    const demandee = new URLSearchParams(window.location.search).get("vue");
-    if (demandee === "decision" || demandee === "taches") setVue(demandee);
-  }, []);
+    const surRetour = () => setVue(vueDepuisAdresse(window.location.search, tachesAutorisees));
+    window.addEventListener("popstate", surRetour);
+    return () => window.removeEventListener("popstate", surRetour);
+  }, [tachesAutorisees]);
 
+  // Un changement d'onglet est une entrée d'historique ; un clic sur l'onglet déjà affiché, non.
   const choisir = (suivante: Vue) => {
     setVue(suivante);
-    const url = new URL(window.location.href);
-    if (suivante === "suivi") url.searchParams.delete("vue");
-    else url.searchParams.set("vue", suivante);
-    if (suivante !== "taches") url.searchParams.delete("tache");
-    window.history.replaceState(null, "", url.toString());
+    const adresse = adressePourVue(window.location.href, suivante, tachesAutorisees);
+    if (adresse !== window.location.href) window.history.pushState(null, "", adresse);
   };
 
   // Jeton relu à chaque appel : Supabase le renouvelle en arrière-plan.
@@ -63,15 +67,9 @@ export default function ActionModule({
 
   return (
     <>
-      <nav className="action-supra" aria-label="Action : Décision, Suivi ou Tâches">
+      <nav className="action-supra" aria-label="Action : Tâches, Décision ou Suivi">
         <div className="selecteur" role="tablist">
-          {(
-            [
-              { cle: "decision", libelle: "Décision" },
-              { cle: "suivi", libelle: "Suivi" },
-              { cle: "taches", libelle: "Tâches" },
-            ] as const
-          ).map((o) => (
+          {ONGLETS_ACTION.map((o) => (
             <button
               key={o.cle}
               type="button"
