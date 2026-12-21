@@ -511,3 +511,13 @@ describe("Photographie de clôture", () => {
     assert.equal(lirePhotographie({ version: 1, titre: "x", clotureLe: "x", periode: T4, typePeriode: "quarter", cartes: [] }), null);
   });
 });
+
+test("libellé de la cible : un coût cumulé affiche un plafond, jamais un objectif", async () => {
+  const { estPlafond, libelleCible } = await import("./actionChantier");
+  assert.equal(libelleCible("cumulatif", "down"), "Plafond sur la période");
+  assert.equal(libelleCible("cumulatif", "up"), "Objectif sur la période");
+  assert.equal(libelleCible("taux", "down"), "Objectif");
+  assert.equal(libelleCible("situation", "up"), "Objectif");
+  assert.equal(estPlafond("cumulatif", "down"), true);
+  assert.equal(estPlafond("taux", "down"), false);
+});
