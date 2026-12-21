@@ -7,6 +7,7 @@ import {
   formatJourCourt,
   formatValeurKpi,
   libelleAtteinte,
+  libelleCible,
   libelleEcartReference,
   LibellesReference,
   PointSerie,
@@ -56,7 +57,7 @@ export default function ActionKpiCarte({ carte, figee = false, saisie }: ActionK
         {actuelle ? format(actuelle.valeur) : suivi.etat === "a_venir" ? "À venir" : "Indisponible"}
       </p>
       <p className="action-kpi__cible">
-        {nature === "cumulatif" ? "Objectif sur la période" : "Objectif"} : <strong>{format(kpi.cible)}</strong>
+        {libelleCible(nature, kpi.sens)} : <strong>{format(kpi.cible)}</strong>
       </p>
 
       <Jauge suivi={suivi} />

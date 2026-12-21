@@ -469,6 +469,17 @@ export type Atteinte =
  * Les deux formules sont la même une fois le sens appliqué. Valeurs négatives comprises : seul
  * l'écart compte, jamais le signe des valeurs elles-mêmes.
  */
+/** Un cumul « plus bas = mieux » (un coût) : sa cible est un plafond à ne pas dépasser. */
+export function estPlafond(nature: NatureSerie, sens: Sens): boolean {
+  return nature === "cumulatif" && sens === "down";
+}
+
+/** Libellé de la cible sur la carte de suivi : « Plafond sur la période », « Objectif sur la période » ou « Objectif ». */
+export function libelleCible(nature: NatureSerie, sens: Sens): string {
+  if (estPlafond(nature, sens)) return "Plafond sur la période";
+  return nature === "cumulatif" ? "Objectif sur la période" : "Objectif";
+}
+
 export function calculerAtteinte(depart: number | null, cible: number, realise: number | null, sens: Sens, plafond = false): Atteinte {
   if (realise === null || !Number.isFinite(realise)) return { etat: "sans_valeur" };
   if (plafond) {
@@ -1049,7 +1060,7 @@ export function suivreKpi(
     points,
     actuelle,
     // Un cumul « plus bas = mieux » (un coût) se lit contre un plafond, jamais comme un chemin.
-    atteinte: calculerAtteinte(departDuChemin(nature, kpi.reference.valeur), kpi.cible, actuelle?.valeur ?? null, kpi.sens, nature === "cumulatif" && kpi.sens === "down"),
+    atteinte: calculerAtteinte(departDuChemin(nature, kpi.reference.valeur), kpi.cible, actuelle?.valeur ?? null, kpi.sens, estPlafond(nature, kpi.sens)),
     etat,
     messages,
   };
